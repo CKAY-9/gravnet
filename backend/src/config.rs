@@ -2,6 +2,8 @@ use std::env;
 
 use sqlx::postgres::PgConnectOptions;
 
+use crate::models::store::CURRENCIES;
+
 /// Runtime configuration, loaded from environment variables (and `.env` in development).
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -23,6 +25,9 @@ pub struct Config {
     /// Demo mode (docs/DEMO.md): Stripe must use test keys, and what non-admins create is
     /// cleared every day.
     pub demo: bool,
+    /// Currency the dashboard's income chart converts every store's income into (lowercase,
+    /// one of the store currencies). `DASHBOARD_CURRENCY`, `usd` by default.
+    pub dashboard_currency: String,
 }
 
 /// Stripe settings (docs/STORE.md). All or nothing: setting some of the variables but not
@@ -80,6 +85,7 @@ impl Config {
             stripe: stripe_from_env(demo)?,
             storage: storage_from_env()?,
             demo,
+            dashboard_currency: dashboard_currency_from_env()?,
         })
     }
 
@@ -253,6 +259,21 @@ fn storage_from_env() -> Result<StorageConfig, String> {
         rate_limit_secs: number("STORAGE_RATE_LIMIT", 3)?,
         user_quota,
     })
+}
+
+/// `DASHBOARD_CURRENCY`, lowercase: `usd` unless set to another store currency. Also read on its
+/// own by the `dashboard collect` command, which doesn't load the full configuration.
+pub fn dashboard_currency_from_env() -> Result<String, String> {
+    let Some(currency) = optional("DASHBOARD_CURRENCY") else {
+        return Ok("usd".into());
+    };
+    let currency = currency.trim().to_ascii_lowercase();
+    if CURRENCIES.contains(&currency.as_str()) {
+        Ok(currency)
+    } else {
+        let list: Vec<String> = CURRENCIES.iter().map(|c| c.to_ascii_uppercase()).collect();
+        Err(format!("DASHBOARD_CURRENCY must be one of {}", list.join(", ")))
+    }
 }
 
 /// How to reach Postgres: `DATABASE_URL`, with its password replaced by the contents of

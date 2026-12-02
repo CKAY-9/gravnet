@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 
 use crate::{
-    demo,
+    config, dashboard, demo,
     models::{Permissions, Punishment, User, Usergroup, punishment::PunishmentKind},
     notify,
     state::AppState,
@@ -33,6 +33,7 @@ commands:
   user unban <USER>                         lift a user's ban
   user unsuspend <USER>                     lift a user's suspension
   demo reset                                clear what non-admins created now (DEMO_MODE only)
+  dashboard collect                         collect the admin dashboard's charts now
 
   <USER>  GravNet user id, or 17-digit SteamID64
   <GROUP> usergroup id or name (case-insensitive; quote names with spaces)";
@@ -142,6 +143,21 @@ pub async fn execute(db: &PgPool, state: Option<&AppState>, args: &[String]) -> 
             Ok(String::new())
         }
         ["demo", ..] => invalid("usage: demo reset"),
+
+        ["dashboard", "collect"] => {
+            let (http, currency) = match state {
+                Some(state) => (state.http.clone(), state.config.dashboard_currency.clone()),
+                None => (
+                    reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_secs(10))
+                        .build()
+                        .map_err(|e| CommandError::Invalid(format!("can't make an HTTP client: {e}")))?,
+                    config::dashboard_currency_from_env().map_err(CommandError::Invalid)?,
+                ),
+            };
+            Ok(dashboard::collect_now(db, &http, &currency).await.join("\n"))
+        }
+        ["dashboard", ..] => invalid("usage: dashboard collect"),
 
         [cmd, ..] => invalid(format!("unknown command `{cmd}`; type `help` for commands")),
     }

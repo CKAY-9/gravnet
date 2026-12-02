@@ -318,6 +318,37 @@ impl User {
             .await
     }
 
+    /// Number of users seen on the site since `since`. `last_seen` only holds each user's
+    /// latest access, so this only counts an earlier window correctly when asked right as it
+    /// closes: users who came back since have moved on to a later `last_seen`.
+    pub async fn count_seen_since(db: &PgPool, since: DateTime<Utc>) -> sqlx::Result<i64> {
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE last_seen >= $1")
+            .bind(since)
+            .fetch_one(db)
+            .await
+    }
+
+    /// For each day starting at `from` up to `to` (UTC midnights), the users registered by the
+    /// day's end and those who joined during it, as (day start, total, new). Users deleted
+    /// since are counted nowhere.
+    pub async fn registrations_by_day(
+        db: &PgPool,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> sqlx::Result<Vec<(DateTime<Utc>, i64, i64)>> {
+        sqlx::query_as(
+            "SELECT d.day,
+                    (SELECT count(*) FROM users WHERE joined < d.day + interval '24 hours'),
+                    (SELECT count(*) FROM users WHERE joined >= d.day AND joined < d.day + interval '24 hours')
+             FROM generate_series($1::TIMESTAMPTZ, $2::TIMESTAMPTZ - interval '24 hours', interval '24 hours') AS d(day)
+             ORDER BY d.day",
+        )
+        .bind(from)
+        .bind(to)
+        .fetch_all(db)
+        .await
+    }
+
     /// Number of users whose [`current_status`](Self::current_status) is ONLINE.
     pub async fn count_online(db: &PgPool) -> sqlx::Result<i64> {
         sqlx::query_scalar(

@@ -1,5 +1,6 @@
 pub mod community;
 pub mod cursor;
+pub mod dashboard;
 pub mod file;
 pub mod forum;
 pub mod legal;

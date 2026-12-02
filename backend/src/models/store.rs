@@ -2,7 +2,7 @@
 //! A purchase is a Stripe Checkout Session; once paid it leaves a receipt and a fulfillment
 //! for the server's addon to deliver.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder, Transaction, types::Json};
 
@@ -78,6 +78,12 @@ pub enum MoneyOnRevoke {
 pub const CURRENCIES: &[&str] = &[
     "usd", "eur", "gbp", "cad", "aud", "nzd", "chf", "sek", "nok", "dkk", "pln", "czk", "jpy", "brl", "mxn",
 ];
+
+/// How many decimal digits the minor unit of one of the [`CURRENCIES`] has: 0 for `jpy`, 2 for
+/// the rest.
+pub fn minor_digits(currency: &str) -> u32 {
+    if currency == "jpy" { 0 } else { 2 }
+}
 
 /// Failed fulfillments are offered to the addon again until they've been tried this often.
 pub const MAX_ATTEMPTS: i32 = 20;
@@ -413,6 +419,16 @@ pub enum Settle {
     Deferred,
 }
 
+/// Revenue in one currency, from the receipts of one UTC day in one time window.
+#[derive(Debug, sqlx::FromRow)]
+pub struct WindowIncome {
+    pub window_start: DateTime<Utc>,
+    pub day: NaiveDate,
+    pub currency: String,
+    /// Minor units.
+    pub amount: i64,
+}
+
 /// Revenue in one currency.
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
 pub struct Income {
@@ -513,6 +529,20 @@ macro_rules! store_columns {
 macro_rules! discount_active {
     () => {
         "(d.starts_at IS NULL OR d.starts_at <= now()) AND (d.ends_at IS NULL OR d.ends_at > now())"
+    };
+}
+
+/// What was kept of the price of receipt `r` (with its payment's refunds `p`, LEFT JOINed on
+/// the payment intent), before tax: once Stripe has reported refunds of the payment, the price
+/// in proportion to what wasn't refunded (so a partial refund takes its share off, and a
+/// refund that failed puts it back); otherwise the full price if paid and nothing if refunded.
+/// Callers leave out disputed receipts, which count for nothing.
+macro_rules! kept_price {
+    () => {
+        "CASE WHEN p.amount_charged > 0
+              THEN r.price::NUMERIC * GREATEST(p.amount_charged - p.amount_refunded, 0) / p.amount_charged
+              WHEN r.status = 'PAID' THEN r.price
+              ELSE 0 END"
     };
 }
 
@@ -1616,19 +1646,11 @@ impl Receipt {
     }
 
     /// Revenue in the past `days` days, per currency: what was kept of each receipt's price,
-    /// before tax. Disputed receipts count for nothing. Once Stripe has reported refunds of a
-    /// payment, its price counts in proportion to what wasn't refunded (so a partial refund
-    /// takes its share off, and a refund that failed puts it back); otherwise paid receipts
-    /// count in full and refunded ones not at all.
+    /// before tax (see `kept_price!`).
     pub async fn income_since_days(db: &PgPool, days: i32) -> sqlx::Result<Vec<Income>> {
-        sqlx::query_as(
+        sqlx::query_as(concat!(
             "SELECT currency, amount FROM (
-                 SELECT r.currency,
-                        sum(CASE WHEN p.amount_charged > 0
-                                 THEN r.price::NUMERIC * GREATEST(p.amount_charged - p.amount_refunded, 0)
-                                      / p.amount_charged
-                                 WHEN r.status = 'PAID' THEN r.price
-                                 ELSE 0 END)::BIGINT AS amount
+                 SELECT r.currency, sum(", kept_price!(), ")::BIGINT AS amount
                  FROM store_receipts r
                  LEFT JOIN store_payment_refunds p ON p.stripe_payment_intent_id = r.stripe_payment_intent_id
                  WHERE r.status <> 'DISPUTED' AND r.purchased_at > now() - make_interval(days => $1)
@@ -1636,8 +1658,60 @@ impl Receipt {
              ) income
              WHERE amount > 0
              ORDER BY currency",
-        )
+        ))
         .bind(days)
+        .fetch_all(db)
+        .await
+    }
+
+    /// Receipts written in each `step`-long window from `from` to `to` (both aligned to
+    /// `step`), as (window start, count). Windows without receipts are left out.
+    pub async fn count_by_window(
+        db: &PgPool,
+        step: TimeDelta,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> sqlx::Result<Vec<(DateTime<Utc>, i64)>> {
+        sqlx::query_as(
+            "SELECT date_bin(make_interval(secs => $1), purchased_at, TIMESTAMPTZ 'epoch') AS window_start,
+                    count(*)
+             FROM store_receipts
+             WHERE purchased_at >= $2 AND purchased_at < $3
+             GROUP BY window_start",
+        )
+        .bind(step.num_seconds() as f64)
+        .bind(from)
+        .bind(to)
+        .fetch_all(db)
+        .await
+    }
+
+    /// Revenue (as in [`income_since_days`](Self::income_since_days)) in each `step`-long
+    /// window from `from` to `to`, split by currency and by the UTC day of the purchases (so
+    /// each can be converted at its day's exchange rate). Nothing for windows, days or
+    /// currencies that took nothing.
+    pub async fn income_by_window(
+        db: &PgPool,
+        step: TimeDelta,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> sqlx::Result<Vec<WindowIncome>> {
+        sqlx::query_as(concat!(
+            "SELECT window_start, day, currency, amount FROM (
+                 SELECT date_bin(make_interval(secs => $1), r.purchased_at, TIMESTAMPTZ 'epoch') AS window_start,
+                        (r.purchased_at AT TIME ZONE 'UTC')::DATE AS day,
+                        r.currency,
+                        sum(", kept_price!(), ")::BIGINT AS amount
+                 FROM store_receipts r
+                 LEFT JOIN store_payment_refunds p ON p.stripe_payment_intent_id = r.stripe_payment_intent_id
+                 WHERE r.status <> 'DISPUTED' AND r.purchased_at >= $2 AND r.purchased_at < $3
+                 GROUP BY window_start, day, r.currency
+             ) income
+             WHERE amount > 0",
+        ))
+        .bind(step.num_seconds() as f64)
+        .bind(from)
+        .bind(to)
         .fetch_all(db)
         .await
     }
