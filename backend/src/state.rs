@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 
-use crate::{auth::jwt::JwtKeys, config::Config, steam_profiles::SteamProfiles, storage::Storage, stripe::Stripe};
+use crate::{auth::jwt::JwtKeys, config::Config, live::Hub, steam_profiles::SteamProfiles, storage::Storage, stripe::Stripe};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -16,6 +16,8 @@ pub struct AppState {
     pub storage: Storage,
     /// Steam profiles looked up for the loading screen.
     pub steam_profiles: Arc<SteamProfiles>,
+    /// This process's live update sockets (docs/LIVE_UPDATES.md).
+    pub live: Hub,
 }
 
 impl AppState {

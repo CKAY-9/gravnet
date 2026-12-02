@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::{
     auth::AuthUser,
     error::ApiError,
+    live::{self, Audience, Event},
     models::{
         cursor::Cursor,
         notification::{Notification, NotificationFilter, NotificationType},
@@ -74,6 +75,7 @@ async fn mark_read(
     let notification = Notification::mark_read(&state.db, user.0.id, id.into_inner())
         .await?
         .ok_or(ApiError::NotFound("notification"))?;
+    changed(&state, &user).await;
     Ok(HttpResponse::Ok().json(notification))
 }
 
@@ -94,6 +96,9 @@ async fn mark_all_read(
 ) -> Result<HttpResponse, ApiError> {
     let body = parse_read_all(&body)?;
     let updated = Notification::mark_all_read(&state.db, user.0.id, body.kind).await?;
+    if updated > 0 {
+        changed(&state, &user).await;
+    }
     Ok(HttpResponse::Ok().json(json!({ "updated": updated })))
 }
 
@@ -107,6 +112,7 @@ async fn delete_one(
     if !Notification::delete(&state.db, user.0.id, id.into_inner()).await? {
         return Err(ApiError::NotFound("notification"));
     }
+    changed(&state, &user).await;
     Ok(HttpResponse::NoContent().finish())
 }
 
@@ -114,7 +120,15 @@ async fn delete_one(
 #[delete("/notifications")]
 async fn delete_read(state: web::Data<AppState>, user: AuthUser) -> Result<HttpResponse, ApiError> {
     let deleted = Notification::delete_read(&state.db, user.0.id).await?;
+    if deleted > 0 {
+        changed(&state, &user).await;
+    }
     Ok(HttpResponse::Ok().json(json!({ "deleted": deleted })))
+}
+
+/// Tells the user's other tabs and devices that their notifications changed (see `live`).
+async fn changed(state: &AppState, user: &AuthUser) {
+    live::publish(&state.db, Audience::Users(&[user.0.id]), Event::Notifications).await;
 }
 
 fn parse_filter(query: ListQuery) -> Result<NotificationFilter, ApiError> {

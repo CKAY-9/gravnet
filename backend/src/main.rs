@@ -4,6 +4,7 @@ mod dashboard;
 mod demo;
 mod error;
 mod hex;
+mod live;
 mod models;
 mod notify;
 mod routes;
@@ -81,6 +82,7 @@ async fn main() -> std::io::Result<()> {
     spawn_upload_sweeper(state.db.clone(), state.storage.clone());
     spawn_notification_sweeper(state.db.clone());
     dashboard::spawn(state.clone());
+    live::spawn_listener(state.db.clone(), state.live.clone());
 
     let trusted_origins = Arc::new(auth::trusted_origins(&config));
     let https = config.https();
@@ -159,6 +161,7 @@ async fn build_state(config: Config) -> std::io::Result<AppState> {
         stripe,
         storage,
         steam_profiles: Arc::default(),
+        live: live::Hub::default(),
     })
 }
 
@@ -166,7 +169,8 @@ async fn build_state(config: Config) -> std::io::Result<AppState> {
 /// skeleton community and the default legal documents.
 async fn connect_db(options: PgConnectOptions) -> std::io::Result<PgPool> {
     let db = PgPoolOptions::new()
-        .max_connections(10)
+        // 10 for requests and background tasks, and one the live updates listener keeps.
+        .max_connections(11)
         .acquire_timeout(Duration::from_secs(5))
         .connect_with(options)
         .await

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
@@ -24,6 +24,24 @@ pub struct Server {
     pub last_heartbeat: Option<DateTime<Utc>>,
     pub linked: bool,
     pub created_at: DateTime<Utc>,
+}
+
+/// A server is online while its last heartbeat is at most this old (the frontend's
+/// `serverStatus` uses the same window). The addon sends one every minute.
+pub const ONLINE_WINDOW: TimeDelta = TimeDelta::minutes(5);
+
+/// Whether a heartbeat at `now` brings a server online: its first, or the first after it
+/// went [`ONLINE_WINDOW`] without one.
+pub fn comes_online(previous: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    previous.is_none_or(|previous| now - previous > ONLINE_WINDOW)
+}
+
+/// A server after a heartbeat, with when it had checked in before.
+#[derive(sqlx::FromRow)]
+pub struct Heartbeat {
+    #[sqlx(flatten)]
+    pub server: Server,
+    pub previous_heartbeat: Option<DateTime<Utc>>,
 }
 
 /// The parts of a server admins edit on the website. Already validated (see
@@ -231,17 +249,27 @@ impl Server {
         .await
     }
 
-    /// Records a heartbeat: the server's current gamemode and map, checked in now.
+    /// Records a heartbeat: the server's current gamemode and map, checked in now. The row
+    /// is locked to read the previous heartbeat, so of two concurrent heartbeats the second
+    /// sees the first's.
     pub async fn heartbeat(
         db: &mut PgConnection,
         id: i64,
         gamemode: &str,
         map: &str,
-    ) -> sqlx::Result<Option<Server>> {
+    ) -> sqlx::Result<Option<Heartbeat>> {
         sqlx::query_as(with_columns!(
-            "UPDATE servers SET gamemode = $2, map = $3, last_heartbeat = now()
-             WHERE id = $1
-             RETURNING"
+            // Joined rather than read in RETURNING, which would run after the update and find
+            // the locked row changed by this very statement (and so see nothing).
+            "WITH previous AS (
+                 SELECT id AS previous_id, last_heartbeat AS previous_heartbeat
+                 FROM servers WHERE id = $1 FOR UPDATE
+             )
+             UPDATE servers SET gamemode = $2, map = $3, last_heartbeat = now()
+             FROM previous
+             WHERE id = previous_id
+             RETURNING",
+            ", previous_heartbeat"
         ))
         .bind(id)
         .bind(gamemode)
@@ -291,6 +319,15 @@ pub enum Delete {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comes_online_after_a_gap() {
+        let now = Utc::now();
+        assert!(comes_online(None, now));
+        assert!(!comes_online(Some(now - TimeDelta::minutes(1)), now));
+        assert!(!comes_online(Some(now - ONLINE_WINDOW), now));
+        assert!(comes_online(Some(now - ONLINE_WINDOW - TimeDelta::seconds(1)), now));
+    }
 
     #[test]
     fn access_keys() {
