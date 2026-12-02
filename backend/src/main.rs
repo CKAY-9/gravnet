@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod dashboard;
 mod demo;
 mod error;
 mod hex;
@@ -79,6 +80,7 @@ async fn main() -> std::io::Result<()> {
     spawn_purchase_sweeper(state.clone());
     spawn_upload_sweeper(state.db.clone(), state.storage.clone());
     spawn_notification_sweeper(state.db.clone());
+    dashboard::spawn(state.clone());
 
     let trusted_origins = Arc::new(auth::trusted_origins(&config));
     let https = config.https();
