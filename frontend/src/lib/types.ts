@@ -41,6 +41,46 @@ export type AdminStats = {
   };
 };
 
+/** A charted statistic on the admin dashboard. */
+export type ChartMetric = "purchases" | "income" | "active_users" | "registered_users";
+
+/** One window of a dashboard chart. */
+export type ChartPoint = {
+  /** Start of the window (UTC). */
+  start: string;
+  /** `null` if the window wasn't collected (e.g. the backend was down). */
+  value: number | null;
+  /**
+   * Income: `{ currency, by_currency: { [currency]: minor units } }`.
+   * Registered users: `{ new }`, users who joined that day.
+   */
+  detail?: { currency?: string; by_currency?: Record<string, number>; new?: number };
+};
+
+export type ChartSeries = {
+  /** Length of each window. */
+  step_seconds: number;
+  /** When the latest point was collected; `null` before the first collection. */
+  updated_at: string | null;
+  /** Every charted window, oldest first. */
+  points: ChartPoint[];
+};
+
+/** The dashboard's charts, as collected in the background (docs/ADMIN.md). */
+export type DashboardCharts = {
+  /** Currency income is converted into, lowercase. */
+  currency: string;
+  generated_at: string;
+  /** Receipts per 6 hours, past 7 days. */
+  purchases: ChartSeries;
+  /** Income per 6 hours in `currency` (minor units), past 7 days. */
+  income: ChartSeries;
+  /** Users seen per hour, past 24 hours. */
+  active_users: ChartSeries;
+  /** Registered users at the end of each day, past 7 days. */
+  registered_users: ChartSeries;
+};
+
 export type UsergroupEffect = "halo" | "rainbow" | "flash" | "none";
 
 /** The parts of a usergroup needed to display it, e.g. as a chip on a profile. */

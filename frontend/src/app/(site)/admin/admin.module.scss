@@ -63,3 +63,70 @@
   background: rgb(127 127 127 / 0.08);
   font-size: 0.85rem;
 }
+
+// Dashboard: the snapshot download and a note on how the charts update, above every chart.
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.download {
+  padding: 0.45rem 0.9rem;
+  border: 1px solid rgb(127 127 127 / 0.35);
+  border-radius: 0.4rem;
+  color: inherit;
+  font-size: 0.9rem;
+  text-decoration: none;
+
+  &:hover {
+    background: rgb(127 127 127 / 0.12);
+  }
+}
+
+.toolbarNote {
+  margin: 0;
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
+
+.charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.chartCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid rgb(127 127 127 / 0.2);
+  border-radius: 0.5rem;
+
+  dd {
+    margin: 0;
+  }
+
+  .chartBody {
+    margin-top: 0.75rem;
+  }
+}
+
+.chartLabel {
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.chartValue {
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+
+.chartDetail {
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
