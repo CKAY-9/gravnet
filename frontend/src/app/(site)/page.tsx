@@ -6,6 +6,7 @@ import { defaultCommunityLogo } from "@/lib/config";
 import { getServers, serverStatus } from "@/lib/servers";
 import type { KeyFigure, Server } from "@/lib/types";
 import styles from "./home.module.scss";
+import { ServerStatus } from "./ServerStatus";
 
 export default function Home() {
   return (
@@ -134,10 +135,7 @@ function ServerCard({ server, online }: { server: Server; online: boolean }) {
           <span className={styles.serverName}>{server.name}</span>
           {details && <span className={styles.serverDetails}>{details}</span>}
         </div>
-        <span className={`${styles.serverStatus} ${online ? styles.online : ""}`}>
-          <span className={styles.dot} aria-hidden />
-          {online ? "Online" : "Offline"}
-        </span>
+        <ServerStatus serverId={server.id} online={online} />
       </div>
       {server.description && <p className={styles.serverDescription}>{server.description}</p>}
       {server.connection_address && (

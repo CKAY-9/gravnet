@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { BellIcon } from "@/components/SideNav/icons";
+import { useLiveEvents, useLiveSignedIn } from "@/lib/live";
 import { badgeText, DROPDOWN_SIZE, notificationHref, POLL_INTERVAL_MS } from "@/lib/notificationEnums";
 import type { Notification, NotificationPage } from "@/lib/types";
 import { markNotificationRead } from "./actions";
@@ -12,9 +13,10 @@ import nav from "@/components/SideNav/SideNav.module.scss";
 import styles from "./Notifications.module.scss";
 
 /**
- * The bell in the side navigation: the unread count, refreshed every minute while the tab
- * is visible, and a dropdown of the most recent notifications. `initialCount` comes from
- * the server render, which counts as the page-load fetch.
+ * The bell in the side navigation: the unread count, kept current by live updates (or
+ * refreshed every minute while the tab is visible when they're down), and a dropdown of the
+ * most recent notifications. `initialCount` comes from the server render, which counts as
+ * the page-load fetch.
  */
 export function NotificationBell({ initialCount }: { initialCount: number }) {
   const [count, setCount] = useState(initialCount);
@@ -48,9 +50,20 @@ export function NotificationBell({ initialCount }: { initialCount: number }) {
     }
   }, []);
 
-  // Poll while the tab is visible. Every backend request marks the user online, so a hidden
-  // tab must not keep polling; coming back refetches at once and restarts the timer.
+  // New notifications, and changes made in other tabs or devices. The dropdown, if open,
+  // reloads too.
+  useLiveEvents((event) => {
+    if (event.type !== "notifications" && event.type !== "resync") return;
+    void refreshCount();
+    if (open) void loadRecent();
+  });
+  const live = useLiveSignedIn();
+
+  // Without live updates, poll while the tab is visible. Every backend request marks the
+  // user online, so a hidden tab must not keep polling; coming back refetches at once and
+  // restarts the timer.
   useEffect(() => {
+    if (live) return;
     let timer: number | undefined;
     const stop = () => {
       window.clearInterval(timer);
@@ -74,7 +87,7 @@ export function NotificationBell({ initialCount }: { initialCount: number }) {
       stop();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [refreshCount]);
+  }, [refreshCount, live]);
 
   // Changes made on the `/notifications` page (or by this dropdown).
   useEffect(

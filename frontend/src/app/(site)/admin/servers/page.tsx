@@ -52,7 +52,7 @@ async function Servers() {
                     </span>
                   </span>
                   <span className={list.cardStatus}>
-                    <StatusBadge status={serverStatus(server)} />
+                    <StatusBadge serverId={server.id} status={serverStatus(server)} />
                     {server.last_heartbeat && (
                       <time
                         className={list.heartbeat}

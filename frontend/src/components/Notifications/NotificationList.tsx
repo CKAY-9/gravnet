@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { ActionResult } from "@/lib/actionResult";
+import { olderThan, replaceHead, useLiveEvents } from "@/lib/live";
 import { notificationHref, notificationParams, notificationTypeLabels, PAGE_SIZE } from "@/lib/notificationEnums";
 import type { Notification, NotificationFilters, NotificationPage } from "@/lib/types";
 import { deleteNotification, deleteReadNotifications, markAllNotificationsRead, markNotificationRead } from "./actions";
@@ -15,7 +16,8 @@ type Status = { error: boolean; text: string } | null;
 /**
  * The `/notifications` list for one set of filters: the first page from the server, then
  * "Load more". Keyed by the filters, so changing them starts a fresh list. Every change is
- * announced, which updates the rows here and the bell's count.
+ * announced, which updates the rows here and the bell's count. Live updates refetch the
+ * first page, bringing in new notifications and changes made elsewhere.
  */
 export function NotificationList({ initial, filters }: { initial: NotificationPage; filters: NotificationFilters }) {
   const [items, setItems] = useState(initial.notifications);
@@ -28,6 +30,31 @@ export function NotificationList({ initial, filters }: { initial: NotificationPa
 
   // Applies changes from here and from the bell's dropdown.
   useEffect(() => subscribeToChanges((change) => setItems((list) => applyChange(list, change))), []);
+
+  /** Refetches the first page, bringing in new notifications and changes made elsewhere. */
+  async function refreshHead() {
+    try {
+      const res = await fetch(`/api/notifications?${notificationParams(filters, null, PAGE_SIZE)}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const page = (await res.json()) as NotificationPage;
+      const complete = page.next_cursor === null;
+      setItems((list) =>
+        replaceHead(list, page.notifications, complete, (n) => n.id, (a, b) =>
+          olderThan(a.created_at, a.id, b.created_at, b.id),
+        ),
+      );
+      if (complete) setCursor(null);
+    } catch {
+      // Offline; the next event or a reconnect's resync tries again.
+    }
+  }
+
+  // New notifications, and changes from other tabs or devices.
+  useLiveEvents((event) => {
+    if (event.type === "notifications" || event.type === "resync") void refreshHead();
+  });
 
   // The Unread view drops rows once they are read.
   const visible = filters.unread ? items.filter((n) => !n.read_at) : items;
