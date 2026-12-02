@@ -75,7 +75,8 @@ async fn connect(
     let stream = stream.max_frame_size(MAX_FRAME);
     // Subscribe before answering, so nothing published after the hello is missed.
     let deliveries = state.live.subscribe();
-    actix_web::rt::spawn(run(state.into_inner(), slot, login, session, stream, deliveries));
+    let closing = state.live.closing();
+    actix_web::rt::spawn(run(state.into_inner(), slot, login, session, stream, deliveries, closing));
     Ok(response)
 }
 
@@ -96,6 +97,8 @@ enum End {
     Session,
     /// The client stopped answering pings.
     Timeout,
+    /// The backend is shutting down; the client reconnects to its replacement.
+    Shutdown,
 }
 
 async fn run(
@@ -105,6 +108,7 @@ async fn run(
     mut session: actix_ws::Session,
     mut stream: actix_ws::MessageStream,
     mut deliveries: tokio::sync::broadcast::Receiver<std::sync::Arc<Delivery>>,
+    mut closing: tokio::sync::watch::Receiver<bool>,
 ) {
     let user_id = login.as_ref().map(|l| l.user_id);
     let hello = json!({ "type": "hello", "user_id": user_id }).to_string();
@@ -168,6 +172,8 @@ async fn run(
                 }
             }
             _ = &mut expiry, if login.is_some() => break End::Session,
+            // Also right away if the shutdown began before this socket opened.
+            _ = closing.wait_for(|closing| *closing) => break End::Shutdown,
         }
     };
 
@@ -175,6 +181,7 @@ async fn run(
         End::Client => None,
         End::Session => Some(CloseReason { code: SESSION_ENDED, description: Some("login ended".into()) }),
         End::Timeout => Some(CloseReason { code: CloseCode::Away, description: Some("no response".into()) }),
+        End::Shutdown => Some(CloseReason { code: CloseCode::Restart, description: Some("restarting".into()) }),
     };
     let _ = session.close(reason).await;
 }

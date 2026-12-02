@@ -27,7 +27,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, postgres::PgListener};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot, watch};
 
 /// The Postgres `NOTIFY` channel events are published on.
 pub const CHANNEL: &str = "gravnet_live";
@@ -135,6 +135,8 @@ pub const MAX_CONNECTIONS: usize = 10_000;
 pub struct Hub {
     tx: broadcast::Sender<Arc<Delivery>>,
     connections: Arc<AtomicUsize>,
+    /// Becomes `true` when the process shuts down (see [`Hub::close_all`]).
+    closing: Arc<watch::Sender<bool>>,
 }
 
 impl Default for Hub {
@@ -142,11 +144,23 @@ impl Default for Hub {
         Self {
             tx: broadcast::channel(BACKLOG).0,
             connections: Arc::default(),
+            closing: Arc::new(watch::channel(false).0),
         }
     }
 }
 
 impl Hub {
+    /// Tells every socket to close: the process is shutting down. A graceful shutdown waits
+    /// for open connections, and a socket would otherwise stay open until its timeout.
+    pub fn close_all(&self) {
+        self.closing.send_replace(true);
+    }
+
+    /// Changes to `true` once [`Hub::close_all`] has been called.
+    pub fn closing(&self) -> watch::Receiver<bool> {
+        self.closing.subscribe()
+    }
+
     /// Deliveries from now on. Receivers that fall [`BACKLOG`] behind get `Lagged`.
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Delivery>> {
         self.tx.subscribe()
@@ -194,25 +208,50 @@ impl Drop for ConnectionGuard {
 const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 
-/// Listens on [`CHANNEL`] and dispatches what arrives to the hub, for as long as the
-/// process runs. Holds one database connection out of the pool.
-pub fn spawn_listener(db: PgPool, hub: Hub) {
-    actix_web::rt::spawn(async move {
-        let mut retry = RETRY_MIN;
-        loop {
-            let mut connected = false;
-            if let Err(e) = listen(&db, &hub, &mut connected).await {
-                log::error!("live updates: listener failed: {e}");
-            }
-            // Whatever was published while it was down is lost.
-            hub.resync();
-            if connected {
-                retry = RETRY_MIN;
-            }
-            tokio::time::sleep(retry).await;
-            retry = (retry * 2).min(RETRY_MAX);
+/// Listens on [`CHANNEL`] and dispatches what arrives to the hub until stopped. Holds one
+/// database connection out of the pool.
+pub fn spawn_listener(db: PgPool, hub: Hub) -> Listener {
+    let (stop, stopped) = oneshot::channel();
+    let task = actix_web::rt::spawn(async move {
+        tokio::select! {
+            _ = stopped => {}
+            _ = listen_forever(&db, &hub) => {}
         }
     });
+    Listener { stop, task }
+}
+
+/// The running listener task (see [`spawn_listener`]).
+pub struct Listener {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Listener {
+    /// Stops listening. Call it before the runtime shuts down, then close the pool: dropping
+    /// sqlx's listener spawns a task that releases its connection, which panics once the
+    /// runtime is gone, and closing the pool waits for that task.
+    pub async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = self.task.await;
+    }
+}
+
+async fn listen_forever(db: &PgPool, hub: &Hub) {
+    let mut retry = RETRY_MIN;
+    loop {
+        let mut connected = false;
+        if let Err(e) = listen(db, hub, &mut connected).await {
+            log::error!("live updates: listener failed: {e}");
+        }
+        // Whatever was published while it was down is lost.
+        hub.resync();
+        if connected {
+            retry = RETRY_MIN;
+        }
+        tokio::time::sleep(retry).await;
+        retry = (retry * 2).min(RETRY_MAX);
+    }
 }
 
 async fn listen(db: &PgPool, hub: &Hub, connected: &mut bool) -> sqlx::Result<()> {
