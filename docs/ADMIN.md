@@ -10,6 +10,40 @@ Admins should be able to see some basic statistics:
 - forum activity (posts over the past week)
 - store activity (purchases and income over the past week)
 
+Each statistic shows its live figure. All but forum posts also have a line chart of activity over time:
+
+| Chart | Window | Points | Collected |
+|---|---|---|---|
+| Registered users | 1 day: total at the day's end (and new that day) | 7 | at midnight |
+| Active users | 1 hour: users seen on the site in it | 24 | every hour |
+| Purchases | 6 hours: receipts | 28 | at 00:00, 06:00, 12:00, 18:00 |
+| Income | 6 hours: revenue kept (refunds off, disputes out), in the dashboard currency | 28 | at 00:00, 06:00, 12:00, 18:00 |
+
+### How the charts are collected
+
+The charts are never computed when the dashboard loads. A background task in the backend (`src/dashboard/`) wakes at every hour and stores a point in `dashboard_points` for each window that has just closed. The dashboard reads those points as they are (`GET /admin/stats/charts`). Windows are aligned in UTC, so every time on the charts is UTC, and the current, unfinished window isn't shown.
+
+- **Purchases, income and registered users** are recomputed for every charted window each time they're collected, so a refund, dispute or deleted user shows on the next collection. Starting the backend recomputes them, which fills in what was missed while it was down. `backend dashboard collect` collects them on demand.
+- **Active users** can't be recomputed: only each user's latest access is kept. An hour is recorded within 5 minutes of its end or not at all. Hours missed while the backend was down show as gaps.
+- Points are kept for 90 days.
+
+### Income in one currency
+
+Stores can each use a different currency. The income chart converts each one's income into the dashboard currency, `DASHBOARD_CURRENCY` in the backend's environment (one of the store currencies, `usd` by default). The rate used is the European Central Bank reference rate of the day of each purchase, fetched from [Frankfurter](https://frankfurter.dev) (free, no key). Weekends and holidays take the latest earlier rate. Rates are stored in `exchange_rates`, fetched once per day and currency. A rate fetched before its day was over is fetched again, since the ECB may not have published it yet. Only the dates and currency codes are sent to Frankfurter.
+
+If a rate can't be fetched, the windows that need it keep their previous value and collection is retried every 10 minutes. The headline figure stays exact, per currency (e.g. `€10.00 + $27.49`).
+
+### Snapshot download
+
+"Download snapshot" downloads the charts as they're stored, as a zip of CSV files (`GET /admin/stats/snapshot`, proxied by the frontend at `/api/admin/dashboard/snapshot`):
+
+- `purchases.csv`, `income.csv`, `active_users.csv`, `registered_users.csv`: one row per window, with start and end times. A window that wasn't collected has an empty value.
+- `income_by_currency.csv`: the income of each window in the stores' own currencies, before conversion.
+- `exchange_rates.csv`: the rates used.
+- `README.txt`: what each file holds.
+
+The charts and the snapshot require Admin Access, like the rest of the dashboard.
+
 There should be a navigation bar within the dashboard where they can navigate to:
 - `/admin/usergroups`
 - `/admin/servers`
