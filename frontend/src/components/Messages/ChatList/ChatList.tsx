@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { Ago } from "@/components/Notifications/parts";
+import { olderThan, replaceHead, useLiveEvents } from "@/lib/live";
 import { PAGE_SIZE, pageParams } from "@/lib/messageEnums";
 import { badgeText } from "@/lib/notificationEnums";
 import type { Chat, ChatPage } from "@/lib/types";
@@ -22,12 +23,18 @@ type Props = {
   selfLabel?: string;
   /** Shown when there are no chats. */
   empty?: string;
+  /**
+   * Keep the list current with live updates: the user's own list on `/messages`, not
+   * someone else's that staff are reading.
+   */
+  live?: boolean;
 };
 
 /**
  * Chats, most recent first: the first page from the server, then "Load more". Each shows the
  * other user, the last message and how many are unread. The defaults are the current user's
- * own list on `/messages`; staff reuse it for anyone's on `/admin/messages/{user_id}`.
+ * own list on `/messages`; staff reuse it for anyone's on `/admin/messages/{user_id}`. With
+ * `live`, the first page is refetched whenever a message arrives or a chat changes.
  */
 export function ChatList({
   initial,
@@ -36,11 +43,36 @@ export function ChatList({
   chatBase = "/messages",
   selfLabel = "You",
   empty = "No chats yet. Use New message to start one.",
+  live = false,
 }: Props) {
   const [chats, setChats] = useState(initial.items);
   const [cursor, setCursor] = useState(initial.next_cursor);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /** Refetches the first page, which moves chats with new messages to the top. */
+  async function refreshHead() {
+    try {
+      const res = await fetch(`${endpoint}?${pageParams(null, PAGE_SIZE)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const page = (await res.json()) as Pick<ChatPage, "items" | "next_cursor">;
+      const complete = page.next_cursor === null;
+      setChats((list) =>
+        replaceHead(list, page.items, complete, (c) => c.user.id, (a, b) =>
+          olderThan(a.last_at, a.last_message_id, b.last_at, b.last_message_id),
+        ),
+      );
+      if (complete) setCursor(null);
+    } catch {
+      // Offline; the next event or a reconnect's resync tries again.
+    }
+  }
+
+  useLiveEvents((event) => {
+    if (event.type === "message.new" || event.type === "chat.changed" || event.type === "resync") {
+      void refreshHead();
+    }
+  }, live);
 
   async function loadMore() {
     if (!cursor) return;

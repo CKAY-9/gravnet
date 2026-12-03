@@ -4,6 +4,7 @@ mod dashboard;
 mod demo;
 mod error;
 mod hex;
+mod live;
 mod models;
 mod notify;
 mod routes;
@@ -81,9 +82,12 @@ async fn main() -> std::io::Result<()> {
     spawn_upload_sweeper(state.db.clone(), state.storage.clone());
     spawn_notification_sweeper(state.db.clone());
     dashboard::spawn(state.clone());
+    let listener = live::spawn_listener(state.db.clone(), state.live.clone());
+    let db = state.db.clone();
 
     let trusted_origins = Arc::new(auth::trusted_origins(&config));
     let https = config.https();
+    let shutdown = shutdown_signal(state.live.clone());
     HttpServer::new(move || {
         let trusted_origins = trusted_origins.clone();
         App::new()
@@ -111,9 +115,46 @@ async fn main() -> std::io::Result<()> {
             ))
             .configure(routes::configure)
     })
+    .shutdown_signal(shutdown)
     .bind(&config.bind_addr)?
     .run()
-    .await
+    .await?;
+
+    // Shut down while the runtime is still up (see `live::Listener::stop`). Bounded, so a
+    // stuck connection can't hold the process up.
+    listener.stop().await;
+    if tokio::time::timeout(Duration::from_secs(5), db.close()).await.is_err() {
+        log::warn!("database connections still in use at shutdown");
+    }
+    Ok(())
+}
+
+/// Resolves when the process is asked to stop (SIGTERM, SIGINT or SIGQUIT; Ctrl+C off Unix),
+/// once the live update sockets have been told to close. Replaces Actix's own signal
+/// handling, which would wait on them: every stop is a graceful shutdown, which they no
+/// longer hold up.
+async fn shutdown_signal(live: live::Hub) {
+    #[cfg(unix)]
+    {
+        use actix_web::rt::signal::unix::{SignalKind, signal};
+        let mut signals = Vec::new();
+        for kind in [SignalKind::terminate(), SignalKind::interrupt(), SignalKind::quit()] {
+            match signal(kind) {
+                Ok(signal) => signals.push(signal),
+                Err(e) => log::error!("failed to listen for signal {kind:?}: {e}"),
+            }
+        }
+        if signals.is_empty() {
+            return std::future::pending().await;
+        }
+        futures_util::future::select_all(signals.iter_mut().map(|s| Box::pin(s.recv()))).await;
+    }
+    #[cfg(not(unix))]
+    if actix_web::rt::signal::ctrl_c().await.is_err() {
+        return std::future::pending().await;
+    }
+    log::info!("shutting down");
+    live.close_all();
 }
 
 /// `Strict-Transport-Security` when the backend is served over HTTPS: a year, this host only.
@@ -159,6 +200,7 @@ async fn build_state(config: Config) -> std::io::Result<AppState> {
         stripe,
         storage,
         steam_profiles: Arc::default(),
+        live: live::Hub::default(),
     })
 }
 
@@ -166,7 +208,8 @@ async fn build_state(config: Config) -> std::io::Result<AppState> {
 /// skeleton community and the default legal documents.
 async fn connect_db(options: PgConnectOptions) -> std::io::Result<PgPool> {
     let db = PgPoolOptions::new()
-        .max_connections(10)
+        // 10 for requests and background tasks, and one the live updates listener keeps.
+        .max_connections(11)
         .acquire_timeout(Duration::from_secs(5))
         .connect_with(options)
         .await

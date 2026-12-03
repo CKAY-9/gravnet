@@ -49,7 +49,7 @@ async function ServerSettings({ id }: { id: string }) {
           <h2 id="server-heading" className={styles.sectionTitle}>
             {server.name} <span className={servers.id}>#{server.id}</span>
           </h2>
-          <StatusBadge status={serverStatus(server)} />
+          <StatusBadge serverId={server.id} status={serverStatus(server)} />
         </div>
         <dl className={servers.facts}>
           <Fact label="Gamemode" value={server.gamemode} />

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { Ago } from "@/components/Notifications/parts";
+import { useLiveEvents, useLiveSignedIn } from "@/lib/live";
 import { PAGE_SIZE, pageParams, THREAD_POLL_INTERVAL_MS } from "@/lib/messageEnums";
 import type { MessageThread, PrivateMessage } from "@/lib/types";
 import { markChatRead } from "../actions";
@@ -25,8 +26,9 @@ type Props = {
 
 /**
  * A chat with one user (`/messages/{user_id}`): a header with the delete button, the messages
- * oldest first, and the composer. Older messages load when scrolling up; newer ones are
- * fetched every 15 seconds while the tab is visible. Opening it marks the chat read.
+ * oldest first, and the composer. Older messages load when scrolling up; newer ones arrive
+ * by live updates (or are fetched every 15 seconds while the tab is visible when they're
+ * down). Opening it marks the chat read.
  */
 export function Thread({ viewerId, initial, hasSent: initialHasSent }: Props) {
   const other = initial.user;
@@ -58,21 +60,37 @@ export function Thread({ viewerId, initial, hasSent: initialHasSent }: Props) {
     if (initial.items.some((m) => m.author_id === other.id && !m.read_at)) markRead();
   }, [initial.items, other.id, markRead]);
 
-  // Fetch newer messages while the tab is visible. Every backend request marks the user
-  // online, so a hidden tab must not keep polling; coming back fetches at once.
+  /** Fetches the newest page and merges it in, reading what the other user sent. */
+  const poll = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/messages/${other.id}?${pageParams(null, PAGE_SIZE)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const page = (await res.json()) as MessageThread;
+      merge(page.items);
+      if (page.items.some((m) => m.author_id === other.id && !m.read_at)) markRead();
+    } catch {
+      // Offline or the server is restarting; the next poll or live update tries again.
+    }
+  }, [other.id, markRead, merge]);
+
+  // A new message in this chat, from them or from my other tabs (unless it's already here,
+  // e.g. sent from this one).
+  useLiveEvents((event) => {
+    const fresh =
+      event.type === "resync" ||
+      (event.type === "message.new" &&
+        event.user_id === other.id &&
+        !messages.some((m) => m.id === event.message_id));
+    if (fresh) void poll();
+  });
+  const live = useLiveSignedIn();
+
+  // Without live updates, fetch newer messages while the tab is visible. Every backend
+  // request marks the user online, so a hidden tab must not keep polling; coming back
+  // fetches at once.
   useEffect(() => {
+    if (live) return;
     let timer: number | undefined;
-    const poll = async () => {
-      try {
-        const res = await fetch(`/api/messages/${other.id}?${pageParams(null, PAGE_SIZE)}`, { cache: "no-store" });
-        if (!res.ok) return;
-        const page = (await res.json()) as MessageThread;
-        merge(page.items);
-        if (page.items.some((m) => m.author_id === other.id && !m.read_at)) markRead();
-      } catch {
-        // Offline or the server is restarting; the next poll tries again.
-      }
-    };
     const stop = () => {
       window.clearInterval(timer);
       timer = undefined;
@@ -95,7 +113,7 @@ export function Thread({ viewerId, initial, hasSent: initialHasSent }: Props) {
       stop();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [other.id, markRead, merge]);
+  }, [poll, live]);
 
   function onSent(message: PrivateMessage) {
     stickToBottom();

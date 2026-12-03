@@ -3,15 +3,17 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink } from "@/components/SideNav/NavLink";
 import { MessagesIcon } from "@/components/SideNav/icons";
+import { useLiveEvents, useLiveSignedIn } from "@/lib/live";
 import { UNREAD_POLL_INTERVAL_MS } from "@/lib/messageEnums";
 import { badgeText } from "@/lib/notificationEnums";
 import { subscribeToMessagesChanges } from "../events";
 import styles from "./MessagesLink.module.scss";
 
 /**
- * The "Messages" link in the side navigation with the unread count, refreshed every minute
- * while the tab is visible and whenever a chat is read or written to (see `../events`).
- * `initialCount` comes from the server render, which counts as the page-load fetch.
+ * The "Messages" link in the side navigation with the unread count, refreshed on live
+ * updates (or every minute while the tab is visible when they're down) and whenever a chat
+ * is read or written to here (see `../events`). `initialCount` comes from the server render,
+ * which counts as the page-load fetch.
  */
 export function MessagesLink({ initialCount }: { initialCount: number }) {
   const [count, setCount] = useState(initialCount);
@@ -27,9 +29,19 @@ export function MessagesLink({ initialCount }: { initialCount: number }) {
     }
   }, []);
 
-  // Poll while the tab is visible. Every backend request marks the user online, so a hidden
-  // tab must not keep polling; coming back refetches at once and restarts the timer.
+  // A message arrived or was sent, or a chat was read or deleted, in any tab or device.
+  useLiveEvents((event) => {
+    if (event.type === "message.new" || event.type === "chat.changed" || event.type === "resync") {
+      void refreshCount();
+    }
+  });
+  const live = useLiveSignedIn();
+
+  // Without live updates, poll while the tab is visible. Every backend request marks the
+  // user online, so a hidden tab must not keep polling; coming back refetches at once and
+  // restarts the timer.
   useEffect(() => {
+    if (live) return;
     let timer: number | undefined;
     const stop = () => {
       window.clearInterval(timer);
@@ -53,7 +65,7 @@ export function MessagesLink({ initialCount }: { initialCount: number }) {
       stop();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [refreshCount]);
+  }, [refreshCount, live]);
 
   useEffect(() => subscribeToMessagesChanges(() => void refreshCount()), [refreshCount]);
 

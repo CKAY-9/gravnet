@@ -33,7 +33,7 @@ async function Messages() {
         <NewMessage viewerId={user.id} />
       </div>
       <IntroDialog hasSent={page.has_sent} />
-      <ChatList initial={page} viewerId={user.id} />
+      <ChatList initial={page} viewerId={user.id} live />
     </div>
   );
 }

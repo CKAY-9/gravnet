@@ -387,6 +387,16 @@ impl User {
         .await
     }
 
+    /// Whether a token of version `token_version` is still accepted for the user: they
+    /// exist and haven't been signed out since. Unlike [`User::touch`], this isn't a visit.
+    pub async fn token_accepted(db: &PgPool, id: i64, token_version: i64) -> sqlx::Result<bool> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND token_version = $2)")
+            .bind(id)
+            .bind(token_version)
+            .fetch_one(db)
+            .await
+    }
+
     /// Revokes every token issued to the user so far, signing them out everywhere, and marks
     /// them offline. Returns `false` if there is no such user.
     pub async fn revoke_tokens(db: &PgPool, id: i64) -> sqlx::Result<bool> {

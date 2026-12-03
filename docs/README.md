@@ -14,6 +14,7 @@ These documents are the design reference: each one describes a feature's behavio
 - [PRIVATE_MESSAGES.md](PRIVATE_MESSAGES.md): user-to-user messages, chats, temporary messages
 - [STORAGE.md](STORAGE.md): file uploads, local and S3-compatible storage
 - [NOTIFICATIONS.md](NOTIFICATIONS.md): in-site notifications, events and retention
+- [LIVE_UPDATES.md](LIVE_UPDATES.md): the websocket that pushes messages, notifications and servers coming online
 - [SERVERS.md](SERVERS.md): Garry's Mod servers and the loading screen
 - [ADDON.md](ADDON.md): the Garry's Mod addon
 - [AUTH.md](AUTH.md): authentication, server tokens and banned users

@@ -26,7 +26,7 @@ created_at: utc timestamp
 
 Keys look like `gnet_` followed by 64 hex characters. Regenerating a key unlinks the server (revoking its token) until it links again with the new key. The addon's routes and the token are described in [ADDON.md](ADDON.md).
 
-Status, as shown in the admin dashboard: not linked, waiting for heartbeat (linked, no heartbeat yet), online (heartbeat within the last 5 minutes) or offline.
+Status, as shown in the admin dashboard: not linked, waiting for heartbeat (linked, no heartbeat yet), online (heartbeat within the last 5 minutes) or offline. A heartbeat that brings a server online (its first, or the first after 5 minutes without one) is announced to every open page, which shows it online without a reload; going offline isn't (see [LIVE_UPDATES.md](LIVE_UPDATES.md)).
 
 ### Routes
 

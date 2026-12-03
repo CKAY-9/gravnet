@@ -48,7 +48,7 @@ Selecting a chat loads the 25 most recent messages, oldest at the top. Scrolling
 
 A message is **unread** until the recipient opens the chat, which sets `read_at` on everything the other user sent them. The side navigation shows an unread badge, and the chat list highlights unread chats with their unread count. The count and badge only include messages the user can still see (not deleted or expired ones).
 
-Reading isn't done by the page render: the open chat's client calls the mark-read route when it loads with unread messages from the other user, and again whenever a poll brings in new ones.
+Reading isn't done by the page render: the open chat's client calls the mark-read route when it loads with unread messages from the other user, and again whenever a live update (or, while those are down, a poll) brings in new ones.
 
 ### Deleting a Chat
 
@@ -126,12 +126,12 @@ Staff with Admin Access and User Management can pick a user and read their chats
 
 The pages, the side navigation link and the profile button all require Site Access and `User Messages`, so suspended and banned users don't see them.
 
-- `/messages`: my chats, most recent first, with an unread count on chats with unread messages, a "Load more" button and a "New message" button, which opens a user search by name or id (reusing the support ticket user search) and then the chat. The popup described above opens here too until it is confirmed.
+- `/messages`: my chats, most recent first, with an unread count on chats with unread messages, a "Load more" button and a "New message" button (live updates refetch the first page, moving chats with new messages to the top), which opens a user search by name or id (reusing the support ticket user search) and then the chat. The popup described above opens here too until it is confirmed.
 - `/messages/{user_id}`: the chat. A header with a back link, the other user and a delete (trash can) button with a confirmation, the messages (oldest at the top, mine on the right) and a composer. An unknown user, or your own id, is a 404 page.
   - The composer takes markdown text, up to 3 attachments and a "Disappearing message (24h)" toggle. It shows a character counter (out of 5,000) and Ctrl/Cmd+Enter sends. It stays locked until the intro popup is confirmed (see [Messages Aren't Private](#messages-arent-private)); the grayed-out disclaimer replaces the popup afterwards.
   - Opening the chat shows the 25 most recent messages and scrolls to the newest. Older ones load when the top comes into view (and as needed to fill a short chat), without moving the view; a failure shows a "Try again" link, and the start of the chat is marked. The view follows new messages only while it is already at the bottom.
-  - Newer messages are fetched about every 15 seconds while the tab is visible, and straight away when it becomes visible again. There are no websockets or push (see [Not included](#not-included)).
-- Side navigation: a "Messages" link with an unread badge, shown to users with Site Access and `User Messages` (see [SITE_DESIGN.md](SITE_DESIGN.md#side-navigation)). The badge is loaded with the page, then refreshed about every 60 seconds while the tab is visible and whenever the user reads or sends in a chat.
+  - New messages arrive by live updates: sending a message tells both users' open pages, which fetch the chat's newest page (see [LIVE_UPDATES.md](LIVE_UPDATES.md)). While a tab is hidden it fetches nothing, so nothing is marked read; it catches up when it becomes visible. While live updates are down, newer messages are fetched about every 15 seconds while the tab is visible, and straight away when it becomes visible again.
+- Side navigation: a "Messages" link with an unread badge, shown to users with Site Access and `User Messages` (see [SITE_DESIGN.md](SITE_DESIGN.md#side-navigation)). The badge is loaded with the page, then refreshed by live updates (a message sent or received, or a chat read or deleted, in any tab or device) and whenever the user reads or sends in a chat. While live updates are down, it's refreshed about every 60 seconds while the tab is visible instead.
 - User profiles: a "Message" button for viewers with Site Access and `User Messages` who aren't the profile's owner (see [USERS.md](USERS.md#messaging)), and a "View messages" link to `/admin/messages/{user_id}` for staff with Admin Access and User Management (see [USERS.md](USERS.md#messaging)).
 - Admin pages (read-only; see [ADMIN.md](ADMIN.md#adminmessages)):
   - `/admin/messages`: search for a user by name or id.
@@ -145,6 +145,6 @@ Left out on purpose; add them only when needed:
 
 - Editing messages (and with it `last_updated` and an edit history).
 - Blocking users, and reporting a message to staff. Staff punishments already revoke messaging, and users can open a support ticket in the meantime.
-- Websockets, server-sent events or push. The chat polls for new messages.
+- Read receipts and typing indicators. Live updates never tell the other user that a chat was read or deleted.
 - Group chats. A chat is always exactly two users.
 - Email, Discord or in-game delivery of messages.
