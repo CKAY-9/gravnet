@@ -22,10 +22,12 @@ npm run dev            # http://localhost:3000
 ```
 src/app/(site)/      pages with the side navigation (home, forum, store, support, users, admin, ...)
 src/app/loading-screen/  the full-screen loading screen used by sv_loadingurl
-src/app/api/         route handlers the browser polls (notifications)
+src/app/api/         route handlers the browser fetches from (notifications, messages)
 src/components/      UI components, one folder each, with their SCSS modules and server actions
 src/lib/             backend API clients, shared types, permissions and helpers
 ```
+
+Live updates (`src/lib/live.ts`) come over a websocket the browser opens to the backend; components listen with `useLiveEvents` and refetch through `src/app/api/` (see [docs/LIVE_UPDATES.md](../docs/LIVE_UPDATES.md)).
 
 Pages fetch from the backend on the server through the client in `src/lib/backend.ts`. To act as the logged-in user, they read the httpOnly `gravnet_token` cookie and send it as a bearer token (`authHeaders()` in `src/lib/auth.ts`). Mutations go through server actions (`actions.ts` files) that call the backend the same way.
 

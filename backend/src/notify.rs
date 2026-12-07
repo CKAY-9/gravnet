@@ -4,8 +4,12 @@
 //! Nothing here returns an error. A notification that can't be written is logged and
 //! dropped, so the triggering action (replying to a ticket, a Stripe webhook) never fails
 //! because of it. `actor` is whoever caused the event; they're never notified about it.
+//!
+//! Recipients with the site open hear about it straight away (see `live`).
 
 use sqlx::PgPool;
+
+use crate::live::{self, Audience, Event};
 
 use crate::models::{
     User, Usergroup,
@@ -43,7 +47,9 @@ async fn send(
     };
     if let Err(e) = Notification::create(db, &recipients, &new).await {
         log::error!("failed to write {event} notification for user(s) {recipients:?}: {e}");
+        return;
     }
+    live::publish(db, Audience::Users(&recipients), Event::Notifications).await;
 }
 
 /// `text` cut to `max` characters, ending in an ellipsis if anything was cut.

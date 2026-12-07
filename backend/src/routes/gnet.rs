@@ -9,8 +9,10 @@ use serde_json::{Map, Value};
 use crate::{
     auth::{AuthServer, authorization},
     error::ApiError,
+    live::{self, Audience, Event},
     models::{
         Community, Punishment, Server, UserPlayer,
+        server::comes_online,
         player::PlayerSession,
         punishment::ServerBan,
         store::{AckResult, Fulfillment, FulfillmentStatus, InGamePurchase, ItemStore, MAX_ATTEMPTS, Receipt},
@@ -135,10 +137,16 @@ async fn heartbeat(
     // Before the new gamemode is stored, so the old one can be compared.
     let cleared = UserPlayer::clear_stats_if_gamemode_changed(&mut tx, auth.id, &gamemode).await?;
     UserPlayer::record_sessions(&mut tx, auth.id, &sessions).await?;
-    let server = Server::heartbeat(&mut tx, auth.id, &gamemode, &map)
+    let heartbeat = Server::heartbeat(&mut tx, auth.id, &gamemode, &map)
         .await?
         .ok_or(ApiError::Unauthorized)?;
     tx.commit().await?;
+    let server = heartbeat.server;
+    if let Some(now) = server.last_heartbeat
+        && comes_online(heartbeat.previous_heartbeat, now)
+    {
+        live::publish(&state.db, Audience::Everyone, Event::ServerOnline { server_id: server.id }).await;
+    }
     if cleared > 0 {
         log::info!(
             "server {} changed gamemode to {gamemode:?}: cleared the stats of {cleared} player(s)",

@@ -64,7 +64,7 @@ Terms of service, a privacy policy and a refund policy, linked from every page, 
 
 ### Notifications
 
-In-site notifications for ticket replies, purchases and deliveries, forum replies, private messages, usergroup changes, and bans and suspensions.
+In-site notifications for ticket replies, purchases and deliveries, forum replies, private messages, usergroup changes, and bans and suspensions. They arrive live, without a reload, as do new private messages and servers coming online.
 
 ### Private Messages
 
@@ -75,13 +75,13 @@ Users with the `User Messages` permission can message each other with Markdown a
 ```
  Browser ──► Frontend (Next.js) ──► Backend (Rust, Actix Web) ──► PostgreSQL
     │                                   ▲   ▲   │
-    └── Steam login, uploads ───────────┘   │   └──► Stripe, S3 (optional)
+    └── Steam login, uploads, live ─────┘   │   └──► Stripe, S3 (optional)
                                             │
  Garry's Mod server (GravNet addon) ───────┘  heartbeat, store delivery
 ```
 
 - **Backend** (`backend/`): the API. Steam login, permissions, forums, store, Stripe webhooks, file storage, and the routes the addon calls. Database migrations are applied on startup.
-- **Frontend** (`frontend/`): the website and the loading screen. It talks to the backend server-side, and the browser talks to the backend directly for login and uploads.
+- **Frontend** (`frontend/`): the website and the loading screen. It talks to the backend server-side, and the browser talks to the backend directly for login, uploads and the live updates websocket.
 - **Addon** (`addon/`): a Garry's Mod server addon. It links the server, reports players every minute and delivers store purchases.
 
 Both the browser and your Garry's Mod servers must be able to reach the backend, so it needs a public URL (e.g. `https://api.example.com`).
@@ -167,7 +167,7 @@ The backend and frontend are separate processes; start the backend first.
 
 Then make yourself an admin. Log in once, and in `backend/` run `cargo run --release -- usergroup add <your SteamID64> admin`.
 
-A manual setup needs its own reverse proxy terminating HTTPS in front of both (see [HTTPS](#https)).
+A manual setup needs its own reverse proxy terminating HTTPS in front of both (see [HTTPS](#https)). It must also pass websockets through to the backend's `/live` (see [docs/LIVE_UPDATES.md](./docs/LIVE_UPDATES.md#deployment)); Caddy does this on its own.
 
 ### HTTPS
 

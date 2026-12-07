@@ -85,9 +85,9 @@ Creating notifications is internal; there is no public route. Admin announcement
 
 ## Frontend
 
-- **Navigation badge.** A bell with the unread count in the side navigation, above the profile preview (and in the mobile navigation). The count is fetched on page load and then every 60 seconds while the tab is visible. There are no websockets or push.
-- **Dropdown.** Clicking the bell opens the 5 most recent notifications, each with its type icon, title and relative time, unread ones in bold, and a "View all" link. Clicking one marks it read and goes to its `url`.
-- `/notifications`: the full list with an All / Unread toggle, a type filter, "Mark all as read" and "Delete read", and "Load more". Each row has mark read and delete buttons. Logged-out users are sent to log in.
+- **Navigation badge.** A bell with the unread count in the side navigation, above the profile preview (and in the mobile navigation). The count is fetched on page load and refetched whenever a live update says the user's notifications changed: a new one, or one read or deleted in another tab or device (see [LIVE_UPDATES.md](LIVE_UPDATES.md)). While live updates are down, it's polled every 60 seconds while the tab is visible instead.
+- **Dropdown.** Clicking the bell opens the 5 most recent notifications, each with its type icon, title and relative time, unread ones in bold, and a "View all" link. Clicking one marks it read and goes to its `url`. An open dropdown reloads on live updates.
+- `/notifications`: the full list with an All / Unread toggle, a type filter, "Mark all as read" and "Delete read", and "Load more". Each row has mark read and delete buttons. Live updates refetch the first page, so new notifications appear at the top and changes from other tabs show. Logged-out users are sent to log in.
 
 - `/forum/threads/{id}`: forum notifications link here because they only know the thread. The page redirects to `/forum/{category_id}/{thread_id}` (404 if the thread is gone), keeping `?post={id}` and scrolling to that post.
 
@@ -99,4 +99,4 @@ Left out on purpose; add them only when needed:
 - Per-user preferences. A later addition is one mute toggle per `NotificationType`, applied when the notification is created. `ACCOUNT` and support replies should never be mutable.
 - Saved or "acknowledged" notifications (`acknowledged_by` in the first draft). Read and delete cover it.
 - Mentions. They need their own design first; each would add one event row above and no new schema.
-- Real-time updates over websockets or server-sent events. Polling is enough at this scale.
+- Browser push notifications for closed tabs. Open pages get notifications live (see [LIVE_UPDATES.md](LIVE_UPDATES.md)).

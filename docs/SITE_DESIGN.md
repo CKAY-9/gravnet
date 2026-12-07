@@ -54,7 +54,7 @@ More general redirects are higher up, e.g.,
 Below the community name is a user search box. Submitting it opens `/users/search?name=...`.
 
 User specific redirects are at the bottom, e.g.
-- "Messages" link with an unread badge (users with Site Access and `User Messages` only, above the Notification bell). The badge is fetched on page load and then about every 60 seconds while the tab is visible. See [Private Messages](PRIVATE_MESSAGES.md#frontend).
+- "Messages" link with an unread badge (users with Site Access and `User Messages` only, above the Notification bell). The badge is fetched on page load and kept current by live updates (polled about every 60 seconds while the tab is visible when those are down). See [Private Messages](PRIVATE_MESSAGES.md#frontend) and [Live Updates](LIVE_UPDATES.md).
 - Notification bell with an unread badge (logged-in users only, above the Profile Preview). It opens a dropdown of recent notifications; see [Notifications](NOTIFICATIONS.md#frontend). On wide screens the dropdown is a flyout beside the sidebar; in the mobile overlay it opens inline.
 - Profile Preview
 - "Settings" link (gear icon), to `/settings`
@@ -70,7 +70,7 @@ It should take up the whole screen, have overflow scroll if necessary, and sligh
 
 ## Messages Pages
 
-`/messages` lists a user's chats, most recent first, with an unread count on chats with unread messages, a "Load more" button and a "New message" button. `/messages/{user_id}` is the chat with that user (a 404 page for an unknown user or yourself): a header with their details and a delete button, the 25 most recent messages (older ones load when scrolling up), and a composer with a character counter, attachments, a disappearing toggle and Ctrl/Cmd+Enter to send. The open chat checks for new messages about every 15 seconds while the tab is visible. Until a user has sent a message, a popup explains that messages aren't private and the composer stays locked until they confirm it (remembered for the browser tab only; Escape doesn't dismiss it, and "Not now" leaves a "Read and confirm" link). Afterwards a grayed-out disclaimer is shown instead. All of these require Site Access and `User Messages`. See [PRIVATE_MESSAGES.md](PRIVATE_MESSAGES.md).
+`/messages` lists a user's chats, most recent first, with an unread count on chats with unread messages, a "Load more" button and a "New message" button. `/messages/{user_id}` is the chat with that user (a 404 page for an unknown user or yourself): a header with their details and a delete button, the 25 most recent messages (older ones load when scrolling up), and a composer with a character counter, attachments, a disappearing toggle and Ctrl/Cmd+Enter to send. New messages appear in the open chat by live updates (see [Live Updates](LIVE_UPDATES.md)). Until a user has sent a message, a popup explains that messages aren't private and the composer stays locked until they confirm it (remembered for the browser tab only; Escape doesn't dismiss it, and "Not now" leaves a "Read and confirm" link). Afterwards a grayed-out disclaimer is shown instead. All of these require Site Access and `User Messages`. See [PRIVATE_MESSAGES.md](PRIVATE_MESSAGES.md).
 
 Staff with Admin Access and User Management read chats at `/admin/messages` (see [ADMIN.md](ADMIN.md#adminmessages)); those pages carry a "Views are logged" notice.
 

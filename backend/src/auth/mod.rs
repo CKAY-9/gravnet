@@ -98,6 +98,12 @@ pub fn cross_site_write(req: &HttpRequest, trusted: &[String]) -> bool {
     }
 }
 
+/// The claims of the request's user token, if it carries a valid one (signature and expiry;
+/// revocation isn't checked here).
+pub fn user_claims(req: &HttpRequest, keys: &jwt::JwtKeys) -> Option<jwt::Claims> {
+    token_from_request(req).and_then(|token| keys.verify(&token).ok())
+}
+
 /// Extracts the JWT from `Authorization: Bearer <token>` (used by the Next.js server) or,
 /// failing that, from the auth cookie (direct browser requests).
 fn token_from_request(req: &HttpRequest) -> Option<String> {

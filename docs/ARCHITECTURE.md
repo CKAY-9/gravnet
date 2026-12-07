@@ -5,7 +5,7 @@ Part of [GravNet Design](README.md).
 GravNet has three parts: a Rust backend that owns all data, a Next.js frontend for the website and loading screen, and a Garry's Mod addon on each game server.
 
 ```
-                 ┌──────────────── Steam OpenID login, file uploads ────────────────┐
+                 ┌──────── Steam OpenID login, file uploads, live websocket ────────┐
                  │                                                                  ▼
  Browser ──► Frontend (Next.js) ── server-side requests, user JWT as bearer ──► Backend (Actix Web) ──► PostgreSQL
                                                                                  ▲   │
@@ -24,15 +24,16 @@ GravNet has three parts: a Rust backend that owns all data, a Next.js frontend f
 - `src/stripe.rs`: Stripe Checkout and webhook handling (see [STORE.md](STORE.md)).
 - `src/storage.rs`: file storage on local disk or an S3-compatible bucket through `object_store` (see [STORAGE.md](STORAGE.md)).
 - `src/notify.rs`: creating notifications (see [NOTIFICATIONS.md](NOTIFICATIONS.md)).
+- `src/live.rs`: publishing live update events through Postgres `NOTIFY` and fanning them out to websockets; the socket itself is `src/routes/live.rs` (see [LIVE_UPDATES.md](LIVE_UPDATES.md)).
 - `src/shell.rs`: the admin command shell, available interactively or as `backend <command>` (see [PERMISSIONS.md](PERMISSIONS.md)).
 
-Background tasks run inside the backend process (`src/main.rs`): auto-closing support tickets left waiting on the user, settling stale store purchases with Stripe, deleting abandoned uploads and files never attached to anything, removing old notifications, and collecting the admin dashboard's charts (`src/dashboard/`, see [ADMIN.md](ADMIN.md#admin-dashboard)).
+Background tasks run inside the backend process (`src/main.rs`): listening for live update events, auto-closing support tickets left waiting on the user, settling stale store purchases with Stripe, deleting abandoned uploads and files never attached to anything, removing old notifications, and collecting the admin dashboard's charts (`src/dashboard/`, see [ADMIN.md](ADMIN.md#admin-dashboard)).
 
 ## Frontend
 
 `frontend/`: Next.js (App Router) with TypeScript and SCSS modules. See [frontend/README.md](../frontend/README.md).
 
-The frontend has no database. Pages and server actions call the backend from the Next.js server, authenticating as the user with the httpOnly cookie the backend set at login. The browser talks to the backend directly in only a few cases: Steam login and logout redirects, and file uploads (which go to the backend, or straight to the S3 bucket through a presigned URL).
+The frontend has no database. Pages and server actions call the backend from the Next.js server, authenticating as the user with the httpOnly cookie the backend set at login. The browser talks to the backend directly in only a few cases: Steam login and logout redirects, file uploads (which go to the backend, or straight to the S3 bucket through a presigned URL), and the live updates websocket (`/live`), which tells open pages when messages, notifications or servers change so they refetch (see [LIVE_UPDATES.md](LIVE_UPDATES.md)).
 
 `/loading-screen` is rendered by the frontend but opened by the Garry's Mod client through `sv_loadingurl`, so it works without a login (see [SERVERS.md](SERVERS.md#loading-screen)).
 

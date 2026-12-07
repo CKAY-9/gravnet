@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::{
     auth::AuthUser,
     error::ApiError,
+    live::{self, Audience, Event},
     models::{
         Permissions, Usergroup,
         cursor::{Cursor, Page},
@@ -186,6 +187,10 @@ async fn send(
         files::attachable(&state, user.0.id, &new.attachments, MAX_ATTACHMENTS).await?;
 
     let message = PrivateMessage::insert(&state.db, user.0.id, recipient.id, &new).await?;
+    // Both sides' open chats fetch it: the recipient's, and the author's other tabs.
+    let new_message = |user_id| Event::MessageNew { user_id, message_id: message.id };
+    live::publish(&state.db, Audience::Users(&[recipient.id]), new_message(user.0.id)).await;
+    live::publish(&state.db, Audience::Users(&[user.0.id]), new_message(recipient.id)).await;
     notify::private_message(&state.db, &message, &user.0).await;
     Ok(HttpResponse::Created().json(message))
 }
@@ -199,7 +204,11 @@ async fn mark_read(
     other: web::Path<i64>,
 ) -> Result<HttpResponse, ApiError> {
     user.require(&state.db, SEND).await?;
-    let updated = PrivateMessage::mark_read(&state.db, user.0.id, other.into_inner()).await?;
+    let other = other.into_inner();
+    let updated = PrivateMessage::mark_read(&state.db, user.0.id, other).await?;
+    if updated > 0 {
+        chat_changed(&state, &user, other).await;
+    }
     Ok(HttpResponse::Ok().json(json!({ "updated": updated })))
 }
 
@@ -212,8 +221,17 @@ async fn delete_chat(
     other: web::Path<i64>,
 ) -> Result<HttpResponse, ApiError> {
     user.require(&state.db, SEND).await?;
-    PrivateMessage::delete_chat(&state.db, user.0.id, other.into_inner()).await?;
+    let other = other.into_inner();
+    PrivateMessage::delete_chat(&state.db, user.0.id, other).await?;
+    chat_changed(&state, &user, other).await;
     Ok(HttpResponse::NoContent().finish())
+}
+
+/// Tells the user's other tabs and devices that they read or deleted their chat with
+/// `other` (see `live`). Never the other user: reading isn't shown to them, and deleting is
+/// private.
+async fn chat_changed(state: &AppState, user: &AuthUser, other: i64) {
+    live::publish(&state.db, Audience::Users(&[user.0.id]), Event::ChatChanged { user_id: other }).await;
 }
 
 #[derive(Serialize)]
