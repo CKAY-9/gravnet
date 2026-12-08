@@ -241,8 +241,11 @@ impl FromRequest for MaybeUser {
 
 impl AuthUser {
     /// The user's effective permissions, or 403 (naming the missing flags) unless they
-    /// include every flag in `required`.
+    /// include every flag in `required`. Any permission also needs Site Access: without
+    /// it a user is banned from everything but support (docs/PERMISSIONS.md), whatever
+    /// staff groups they're still in. An empty `required` (just a login) doesn't.
     pub async fn require(&self, db: &PgPool, required: Permissions) -> Result<Permissions, ApiError> {
+        let required = if required.is_empty() { required } else { required.union(Permissions::SITE_ACCESS) };
         let permissions = Usergroup::permissions_for_user(db, self.0.id).await?;
         if permissions.contains(required) {
             Ok(permissions)

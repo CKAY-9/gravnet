@@ -356,7 +356,8 @@ fn verify_signature(secret: &[u8], payload: &[u8], header: &str, now: i64) -> Re
     if signatures.is_empty() {
         return Err(invalid());
     }
-    if (now - timestamp).abs() > SIGNATURE_TOLERANCE_SECS {
+    // `abs_diff`: the timestamp is the sender's, and subtracting an extreme one overflows.
+    if now.abs_diff(timestamp) > SIGNATURE_TOLERANCE_SECS.unsigned_abs() {
         return Err(ApiError::BadRequest("stripe signature timestamp outside tolerance".to_owned()));
     }
 
@@ -406,6 +407,11 @@ mod tests {
         assert!(verify_signature(SECRET, PAYLOAD, "", 1000).is_err());
         // Too old.
         assert!(verify_signature(SECRET, PAYLOAD, &format!("t=1000,v1={good}"), 1000 + 301).is_err());
+        // Extreme timestamps are out of tolerance, not an overflow.
+        for t in [i64::MIN, i64::MAX, 1000i64.wrapping_sub(i64::MIN)] {
+            let header = format!("t={t},v1={}", sign(SECRET, t, PAYLOAD));
+            assert!(verify_signature(SECRET, PAYLOAD, &header, 1000).is_err(), "t={t}");
+        }
     }
 
     #[test]

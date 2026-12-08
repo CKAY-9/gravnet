@@ -304,19 +304,6 @@ pub struct FulfillmentWork {
     pub deduct_money: bool,
 }
 
-impl Fulfillment {
-    /// The DarkRP money its rewards deliver.
-    pub fn money(&self) -> i64 {
-        self.rewards
-            .iter()
-            .map(|r| match r {
-                Reward::DarkrpMoney { amount } => *amount,
-                _ => 0,
-            })
-            .sum()
-    }
-}
-
 /// A receipt with who bought it, how delivery is going and what Stripe has refunded.
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
 pub struct ReceiptView {
@@ -1229,7 +1216,10 @@ async fn set_status_in(
         return Ok(None);
     }
     let receipt: Option<Receipt> = sqlx::query_as(
-        "UPDATE store_receipts SET status = $2, status_changed_at = now()
+        // A new dispute forgets how an earlier one (say, a closed inquiry) ended, so the
+        // receipt can't be reinstated on that outcome while this one is open.
+        "UPDATE store_receipts SET status = $2, status_changed_at = now(),
+                dispute_outcome = CASE WHEN $2 = 'DISPUTED'::receipt_status THEN NULL ELSE dispute_outcome END
           WHERE id = $1
             AND (status = 'PAID' OR (status = 'DISPUTED' AND $2 = 'REFUNDED'::receipt_status))
           RETURNING *",
@@ -1254,7 +1244,8 @@ async fn set_status_in(
         .await?;
     }
     let fulfillment = sqlx::query_as(
-        "UPDATE store_fulfillments SET status = 'REVOKED', revoked_at = COALESCE(revoked_at, now())
+        "UPDATE store_fulfillments SET status = 'REVOKED', revoked_at = COALESCE(revoked_at, now()),
+                money_to_restore = NULL
           WHERE receipt_id = $1
           RETURNING *",
     )
@@ -1293,7 +1284,8 @@ async fn cancel_pending(conn: &mut PgConnection, id: i64) -> sqlx::Result<Option
         && p.stock_reserved
     {
         sqlx::query(
-            "UPDATE store_items SET remaining_stock = remaining_stock + 1
+            // Never past the starting stock, which staff may have lowered meanwhile.
+            "UPDATE store_items SET remaining_stock = LEAST(starting_stock, remaining_stock + 1)
               WHERE id = $1 AND remaining_stock IS NOT NULL",
         )
         .bind(p.item_id)
@@ -1567,7 +1559,8 @@ impl Receipt {
     /// yet (delivering them again changes nothing: it records usergroups and weapons per
     /// fulfillment, and the money it never took is left out), or does so while this runs
     /// (its report of the revocation then changes nothing, so it delivers them again, and
-    /// money it took is added back; see `Fulfillment::restore_money`).
+    /// money it took, up to what the fulfillment delivered, is delivered again once it
+    /// reports it; see `money_to_restore` and `Fulfillment::restore_money`).
     pub async fn reinstate(db: &PgPool, id: i64) -> sqlx::Result<Option<(Receipt, Option<Fulfillment>)>> {
         let mut tx = db.begin().await?;
         let before: Option<Receipt> = sqlx::query_as(
@@ -1588,7 +1581,8 @@ impl Receipt {
             return Ok(None);
         };
         let receipt: Receipt = sqlx::query_as(
-            "UPDATE store_receipts SET status = 'PAID', status_changed_at = now() WHERE id = $1 RETURNING *",
+            "UPDATE store_receipts SET status = 'PAID', status_changed_at = now(), dispute_outcome = NULL
+              WHERE id = $1 RETURNING *",
         )
         .bind(id)
         .fetch_one(&mut *tx)
@@ -1606,6 +1600,12 @@ impl Receipt {
         let fulfillment = sqlx::query_as(
             "WITH old AS (
                  SELECT id, fulfilled_at IS NOT NULL AS delivered,
+                        -- Offered to the addon to take back, not yet confirmed: it may be
+                        -- taking money back right now, and reports it later.
+                        fulfilled_at IS NOT NULL AND status = 'REVOKED' AND revocation_applied_at IS NULL
+                            AS revoking,
+                        (SELECT COALESCE(sum((r->>'amount')::BIGINT), 0) FROM jsonb_array_elements(rewards) r
+                          WHERE r->>'type' = 'darkrp_money') AS money,
                         COALESCE((SELECT jsonb_agg(r) FROM jsonb_array_elements(rewards) r
                                   WHERE r->>'type' <> 'darkrp_money'), '[]'::jsonb)
                         || CASE WHEN money_reclaimed > 0
@@ -1623,7 +1623,8 @@ impl Receipt {
                     fulfilled_at = CASE WHEN old.delivered AND old.lasting = '[]'::jsonb
                                         THEN f.fulfilled_at END,
                     attempts = 0, last_error = NULL, revoked_at = NULL, revocation_applied_at = NULL,
-                    money_reclaimed = NULL
+                    money_reclaimed = NULL,
+                    money_to_restore = CASE WHEN old.revoking AND old.money > 0 THEN old.money END
                FROM old
               WHERE f.id = old.id
               RETURNING f.*",
@@ -1825,14 +1826,22 @@ impl Fulfillment {
         Ok(Self::find_for_server(db, server_id, id).await?.map(|f| (f, changed)))
     }
 
-    /// Adds DarkRP money the addon took back to the rewards of a fulfillment that was
-    /// reinstated while the addon was revoking it, so it's delivered again. Only works until
-    /// the fulfillment is delivered again; returns whether it did.
+    /// Delivers again the DarkRP money the addon took back from a fulfillment that was
+    /// reinstated while it was revoking it (see `money_to_restore`): its rewards become what
+    /// lasts (usergroups, weapons) plus that money, at most what the fulfillment had
+    /// delivered, and it's offered to the addon again, whether or not it has been delivered
+    /// since. Happens once, so a repeated report changes nothing. Returns whether it did.
     pub async fn restore_money(db: &PgPool, server_id: i64, id: i64, amount: i64) -> sqlx::Result<bool> {
         Ok(sqlx::query(
             "UPDATE store_fulfillments
-                SET rewards = rewards || jsonb_build_array(jsonb_build_object('type', 'darkrp_money', 'amount', $3::BIGINT))
-              WHERE id = $1 AND server_id = $2 AND status IN ('PENDING', 'FAILED')",
+                SET rewards = COALESCE((SELECT jsonb_agg(r) FROM jsonb_array_elements(rewards) r
+                                         WHERE r->>'type' <> 'darkrp_money'), '[]'::jsonb)
+                              || jsonb_build_array(jsonb_build_object('type', 'darkrp_money',
+                                                                      'amount', LEAST($3::BIGINT, money_to_restore))),
+                    status = 'PENDING', fulfilled_at = NULL, attempts = 0, last_error = NULL,
+                    money_to_restore = NULL
+              WHERE id = $1 AND server_id = $2 AND money_to_restore IS NOT NULL
+                AND status IN ('PENDING', 'FAILED', 'FULFILLED')",
         )
         .bind(id)
         .bind(server_id)

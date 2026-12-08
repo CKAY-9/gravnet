@@ -325,15 +325,22 @@ async fn acknowledge_fulfillment(
         .await?
         .ok_or(ApiError::NotFound("fulfillment"))?;
     // Reinstated by staff while the addon was revoking it: the revocation report changed
-    // nothing, but the money it took has to be delivered again.
+    // nothing, but the money it took has to be delivered again (capped, and only once; see
+    // `Fulfillment::restore_money`). A repeated report finds nothing left to restore.
     if let Some(money) = money
         && !changed
         && fulfillment.status != FulfillmentStatus::Revoked
     {
-        let money = money.min(fulfillment.money());
-        if money > 0 && !Fulfillment::restore_money(&state.db, auth.id, fulfillment_id, money).await? {
-            log::error!(
-                "server {} took back {money} money for store purchase {fulfillment_id} after it was reinstated and delivered again; give it back to {} by hand",
+        if Fulfillment::restore_money(&state.db, auth.id, fulfillment_id, money).await? {
+            log::info!(
+                "server {} took back money for store purchase {fulfillment_id} after it was reinstated; delivering it again",
+                auth.id
+            );
+        } else {
+            log::warn!(
+                "server {} reported taking back {money} money for store purchase {fulfillment_id}, which isn't being revoked \
+                 and has no money waiting to be restored (a repeated report, or one for a purchase not recorded as \
+                 delivered); if {} lost money, give it back by hand",
                 auth.id,
                 fulfillment.steam_id
             );
