@@ -40,14 +40,16 @@ pub fn markdown(field: &str, value: &str, max: usize) -> Result<String, ApiError
 }
 
 /// 400 unless every image in `source` (already checked by [`markdown`]) is a file served
-/// by this backend, i.e. its URL starts with `files_base` (`{BACKEND_URL}/file/`). For
+/// by this backend, i.e. its URL is exactly `{files_base}{owner_id}/{file_id}`, where
+/// `files_base` is `{BACKEND_URL}/file/`. Nothing else may follow the prefix: a `..` would
+/// point the image at any other route of the backend, fetched with the viewer's login. For
 /// support tickets: an image from elsewhere would load from that host when staff open the
 /// ticket, telling whoever runs it their IP address and when they read it. Links are left
 /// alone; following one is the reader's choice.
 pub fn local_images_only(field: &str, source: &str, files_base: &str) -> Result<(), ApiError> {
     for event in Parser::new_ext(source, options()) {
         if let Event::Start(Tag::Image { dest_url, .. }) = event
-            && !dest_url.starts_with(files_base)
+            && !dest_url.strip_prefix(files_base).is_some_and(is_file_path)
         {
             return Err(bad(format!(
                 "{field} can only show images uploaded here; attach the image instead of linking {:?}",
@@ -56,6 +58,15 @@ pub fn local_images_only(field: &str, source: &str, files_base: &str) -> Result<
         }
     }
     Ok(())
+}
+
+/// Whether `path` is `{owner_id}/{file_id}`, as in a file's URL.
+fn is_file_path(path: &str) -> bool {
+    path.split_once('/').is_some_and(|(owner, id)| {
+        owner.parse::<i64>().is_ok_and(|o| o.to_string() == owner)
+            && id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+    })
 }
 
 /// The text of Markdown `source` without its syntax, on one line, for places that show
@@ -190,7 +201,14 @@ mod tests {
     fn local_images() {
         let base = "https://api.example.com/file/";
         let ok = |src: &str| local_images_only("content", &md(src).unwrap(), base).is_ok();
-        assert!(ok("![x](https://api.example.com/file/1/abc)"));
+        let id = "0123456789abcdef0123456789ABCDEF";
+        assert!(ok(&format!("![x](https://api.example.com/file/1/{id})")));
+        assert!(ok(&format!("![x](https://api.example.com/file/-1/{id})")), "community file");
+        assert!(!ok("![x](https://api.example.com/file/1/abc)"), "not a file id");
+        assert!(!ok("![x](https://api.example.com/file/../admin/stats/snapshot)"));
+        assert!(!ok(&format!("![x](https://api.example.com/file/1/{id}/../../../auth/steam)")));
+        assert!(!ok(&format!("![x](https://api.example.com/file/1/{id}?x=1)")));
+        assert!(!ok(&format!("![x](https://api.example.com/file/+1/{id})")));
         assert!(ok("[a link](https://elsewhere.example)"), "links are fine");
         assert!(ok("no images at all"));
         assert!(!ok("![x](https://evil.example/pixel.png)"));

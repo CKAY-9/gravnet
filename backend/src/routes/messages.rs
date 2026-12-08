@@ -351,16 +351,17 @@ fn normalize_send(
         return Err(bad("you can't send a message to yourself".to_owned()));
     }
     let content = markdown("content", &body.content, MAX_CONTENT)?;
-    let mut attachments: Vec<String> = Vec::with_capacity(body.attachments.len());
+    // Stops at the first ID past the limit, so a huge list can't make this quadratic.
+    let mut attachments: Vec<String> = Vec::with_capacity(body.attachments.len().min(MAX_ATTACHMENTS));
     for id in body.attachments {
         if !attachments.contains(&id) {
+            if attachments.len() == MAX_ATTACHMENTS {
+                return Err(bad(format!(
+                    "at most {MAX_ATTACHMENTS} files can be attached"
+                )));
+            }
             attachments.push(id);
         }
-    }
-    if attachments.len() > MAX_ATTACHMENTS {
-        return Err(bad(format!(
-            "at most {MAX_ATTACHMENTS} files can be attached"
-        )));
     }
     Ok(NewMessage {
         content,
@@ -411,6 +412,13 @@ mod tests {
         assert!(normalize_send(body(&"x".repeat(MAX_CONTENT + 1), &[]), 1, 2).is_err());
         assert!(normalize_send(body("hi", &["a", "b", "c"]), 1, 2).is_ok());
         assert!(normalize_send(body("hi", &["a", "b", "c", "d"]), 1, 2).is_err());
+        assert!(normalize_send(body("hi", &["a", "a", "b", "b", "c", "c"]), 1, 2).is_ok());
+        // Rejected at the fourth distinct ID, not after deduplicating the whole list.
+        let huge = SendBody {
+            attachments: (0..300_000).map(|i| i.to_string()).collect(),
+            ..body("hi", &[])
+        };
+        assert!(normalize_send(huge, 1, 2).is_err());
         assert!(normalize_send(body("[x](javascript:alert(1))", &[]), 1, 2).is_err());
     }
 

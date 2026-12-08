@@ -680,11 +680,20 @@ pub async fn sweep_stale_purchases(state: &AppState, minutes: i64) -> Result<(us
     Ok((cancelled, paid))
 }
 
+/// Serializes [`sync_refunds`] per payment within this process, without holding a database
+/// connection. Payments share a few locks, by hash.
+fn refund_sync_lock(payment_intent: &str) -> &'static tokio::sync::Mutex<()> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    static LOCKS: [tokio::sync::Mutex<()>; 32] = [const { tokio::sync::Mutex::const_new(()) }; 32];
+    let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(payment_intent);
+    &LOCKS[(hash % LOCKS.len() as u64) as usize]
+}
+
 /// Reads what Stripe has charged and refunded of `payment_intent` and records it (see
 /// `Receipt::apply_refunds`): the receipt is refunded once the payment is refunded in full,
 /// partial refunds take their share off income, and a refund that failed after the receipt
-/// was marked refunded is flagged for staff. Stripe is asked while holding the payment's
-/// lock, so syncs of one payment are applied in the order Stripe answered them. `source` is
+/// was marked refunded is flagged for staff. Syncs of one payment run one at a time (see
+/// [`refund_sync_lock`]), so they're applied in the order Stripe answered them. `source` is
 /// for the logs.
 pub async fn sync_refunds(state: &AppState, payment_intent: Option<&str>, source: &str) -> Result<(), ApiError> {
     let Some(payment_intent) = payment_intent else {
@@ -692,8 +701,13 @@ pub async fn sync_refunds(state: &AppState, payment_intent: Option<&str>, source
         return Ok(());
     };
     let stripe = state.stripe()?;
-    let mut tx = Receipt::begin_payment(&state.db, payment_intent).await?;
+    // Stripe is asked before taking the payment's database lock, so no connection waits on
+    // Stripe (a refund sends several webhooks at once, and each would hold one of the few
+    // there are). Syncs of one payment still ask and apply one at a time, so an older answer
+    // never replaces a newer one.
+    let _sync = refund_sync_lock(payment_intent).lock().await;
     let refunds = stripe.payment_refunds(payment_intent).await?;
+    let mut tx = Receipt::begin_payment(&state.db, payment_intent).await?;
     let outcome = Receipt::apply_refunds(&mut tx, payment_intent, &refunds).await?;
     tx.commit().await?;
     match outcome {

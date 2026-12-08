@@ -121,6 +121,9 @@ pub enum EditError {
     MembersOutrank(Permissions),
     /// The change would leave the `admin` group without members.
     LastAdmin,
+    /// The change would take these permissions away from the `admin` group, which keeps
+    /// every permission: nothing could grant them back without one holding them.
+    AdminKeepsAll(Permissions),
     Database(sqlx::Error),
 }
 
@@ -470,6 +473,12 @@ impl Usergroup {
         let (name, permissions) = lock(&mut tx, id).await?;
         if is_default_group(&name) && !name.eq_ignore_ascii_case(&details.name) {
             return Err(EditError::DefaultGroup);
+        }
+        if name.eq_ignore_ascii_case(ADMIN_GROUP) {
+            let removed = permissions.difference(details.permissions);
+            if !removed.is_empty() {
+                return Err(EditError::AdminKeepsAll(removed));
+            }
         }
         check_held(editor, permissions.union(details.permissions))?;
         if !permissions.difference(details.permissions).is_empty() {

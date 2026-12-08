@@ -117,6 +117,26 @@ pub enum Quota {
     Created(File),
     /// Nothing was created: the owner already holds this many bytes in unattached files.
     Exceeded { held: i64 },
+    /// Nothing was created: the uploader started `burst` uploads within the window already,
+    /// the oldest of them at `oldest`.
+    RateLimited { oldest: Option<DateTime<Utc>> },
+}
+
+/// At most `burst` uploads by one user in any `window_secs` seconds.
+#[derive(Clone, Copy)]
+pub struct UploadRate {
+    pub burst: i64,
+    pub window_secs: f64,
+}
+
+/// A deleted S3 file whose keys are cleared once its upload URL has expired (see
+/// `file_deletions`).
+#[derive(Debug, sqlx::FromRow)]
+pub struct Deleted {
+    pub owner_id: i64,
+    pub id: String,
+    pub backend: String,
+    pub key: String,
 }
 
 /// `$sql` followed by the file columns, then `$rest`.
@@ -143,14 +163,27 @@ impl File {
     }
 
     /// Like [`File::create`], unless that would leave the owner with more than `quota` bytes
-    /// in files that aren't attached to anything (pending uploads included). Uploads to one
-    /// folder are counted one at a time, so racing uploads can't overshoot the quota together.
-    pub async fn create_within_quota(db: &PgPool, new: &NewFile<'_>, quota: i64) -> Result<Quota, sqlx::Error> {
+    /// in files that aren't attached to anything (pending uploads included), or the uploader
+    /// is over `rate`. Uploads to one folder are counted one at a time, so racing uploads
+    /// can't overshoot the quota or the rate limit together (a user uploads to their own
+    /// folder).
+    pub async fn create_within_quota(
+        db: &PgPool,
+        new: &NewFile<'_>,
+        quota: i64,
+        rate: Option<UploadRate>,
+    ) -> Result<Quota, sqlx::Error> {
         let mut tx = db.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('file-quota:' || $1::TEXT, 0))")
             .bind(new.owner_id)
             .execute(&mut *tx)
             .await?;
+        if let Some(rate) = rate {
+            let (count, oldest) = Self::recent_uploads_by(&mut tx, new.uploaded_by, rate.window_secs).await?;
+            if count >= rate.burst {
+                return Ok(Quota::RateLimited { oldest });
+            }
+        }
         let held: i64 = sqlx::query_scalar(concat!(
             "SELECT COALESCE(sum(size), 0)::BIGINT FROM files WHERE owner_id = $1 AND ", unattached!()
         ))
@@ -174,19 +207,25 @@ impl File {
     }
 
     /// How many uploads `user_id` started in the last `seconds`, and when the oldest of
-    /// them started; for the rate limit.
+    /// them started; for the rate limit. Uploads deleted since still count (as far as
+    /// `file_deletions` remembers them), so deleting uploads doesn't make room for more.
     pub async fn recent_uploads_by(
-        db: &PgPool,
+        conn: &mut PgConnection,
         user_id: i64,
         seconds: f64,
     ) -> Result<(i64, Option<DateTime<Utc>>), sqlx::Error> {
         sqlx::query_as(
-            "SELECT count(*), min(created_at) FROM files
-             WHERE uploaded_by = $1 AND created_at > now() - make_interval(secs => $2)",
+            "SELECT count(*), min(created_at) FROM (
+                 SELECT created_at FROM files
+                  WHERE uploaded_by = $1 AND created_at > now() - make_interval(secs => $2)
+                 UNION ALL
+                 SELECT created_at FROM file_deletions
+                  WHERE uploaded_by = $1 AND created_at > now() - make_interval(secs => $2)
+             ) uploads",
         )
         .bind(user_id)
         .bind(seconds)
-        .fetch_one(db)
+        .fetch_one(conn)
         .await
     }
 
@@ -289,10 +328,19 @@ impl File {
         .await
     }
 
+    /// The file, its row locked for the rest of the transaction.
+    pub async fn lock(conn: &mut PgConnection, owner_id: i64, id: &str) -> Result<Option<Self>, sqlx::Error> {
+        sqlx::query_as(with_columns!("SELECT", " FROM files WHERE owner_id = $1 AND id = $2 FOR UPDATE"))
+            .bind(owner_id)
+            .bind(id)
+            .fetch_optional(conn)
+            .await
+    }
+
     /// Marks a pending file ready. `None` if it's no longer pending (already completed, or
     /// deleted meanwhile).
     pub async fn mark_ready(
-        db: &PgPool,
+        conn: &mut PgConnection,
         owner_id: i64,
         id: &str,
         e_tag: Option<&str>,
@@ -305,7 +353,7 @@ impl File {
         .bind(owner_id)
         .bind(id)
         .bind(e_tag)
-        .fetch_optional(db)
+        .fetch_optional(conn)
         .await
     }
 
@@ -379,6 +427,29 @@ impl File {
         .bind(window_minutes as i32)
         .fetch_all(db)
         .await
+    }
+
+    /// Deleted S3 files (see `file_deletions`) whose upload started more than `minutes`
+    /// ago, so their upload URL has expired: their keys can be cleared for good.
+    pub async fn expired_deletions(db: &PgPool, minutes: i64) -> Result<Vec<Deleted>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT owner_id, id, backend, key FROM file_deletions
+              WHERE created_at < now() - make_interval(mins => $1)
+              ORDER BY created_at LIMIT 1000",
+        )
+        .bind(minutes as i32)
+        .fetch_all(db)
+        .await
+    }
+
+    /// Forgets a deleted file whose keys have been cleared.
+    pub async fn forget_deletion(db: &PgPool, owner_id: i64, id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM file_deletions WHERE owner_id = $1 AND id = $2")
+            .bind(owner_id)
+            .bind(id)
+            .execute(db)
+            .await?;
+        Ok(())
     }
 
     /// Pending files started more than `minutes` ago: abandoned uploads.
