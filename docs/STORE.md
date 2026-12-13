@@ -361,9 +361,12 @@ failed_refunds: number // refunds that failed or were cancelled
   `/admin/store/receipts`: it's `PAID` again (counting towards income again) and the buyer is told.
   Its fulfillment is offered to the addon again with fresh attempts. Rewards that had been
   delivered come back with only the DarkRP money that was taken back (`money_reclaimed`; none for
-  `KEEP` stores); if that leaves nothing, the fulfillment is simply marked delivered again. Money
-  the addon takes back while the receipt is being reinstated is added to the redelivery, unless it
-  has already been delivered again (then it's logged for staff to give back by hand). Delivering usergroups and
+  `KEEP` stores); if that leaves nothing, the fulfillment is simply marked delivered again. If the
+  addon was still taking the rewards back (it had been offered the revocation but hadn't confirmed
+  it), the money it reports taking back afterwards, up to what the fulfillment delivered
+  (`money_to_restore`), is delivered again once, whether or not the rest was redelivered
+  meanwhile. A new refund or dispute forgets the outcome of an earlier dispute, so a receipt can't
+  be reinstated on it while the new one is open. Delivering usergroups and
   weapons again is safe whether or not the addon already took them back, as it records them per
   fulfillment.
 - Refunds are issued by users with `Store Finance` from `/admin/store/receipts`, which refunds the

@@ -106,7 +106,9 @@ async fn main() -> std::io::Result<()> {
                     }
                 }
             })
-            .wrap(Logger::new("%r %s %Dms"))
+            // The path without its query string, which can hold secrets: Steam's login
+            // assertion and nonce, upload URL signatures.
+            .wrap(Logger::new("%m %U %s %Dms"))
             // Served over HTTPS: browsers that have seen it never use plain HTTP for it again,
             // for a year (HSTS). Not for subdomains, which may be other people's services.
             .wrap(Condition::new(
@@ -314,8 +316,37 @@ fn spawn_upload_sweeper(db: PgPool, storage: Storage) {
             sweep_files(&db, &storage, Sweep::Abandoned).await;
             sweep_files(&db, &storage, Sweep::Unattached).await;
             sweep_staging(&db, &storage).await;
+            sweep_deletions(&db, &storage).await;
         }
     });
+}
+
+/// Clears both keys of S3 files deleted while their upload URL still worked, once it has
+/// expired (see the `file_deletions` migration): bytes sent through it after the deletion
+/// would otherwise stay in the bucket for good. A failure is retried on the next sweep.
+async fn sweep_deletions(db: &PgPool, storage: &Storage) {
+    let deleted = match File::expired_deletions(db, STAGING_SWEEP_AFTER_MINUTES).await {
+        Ok(deleted) => deleted,
+        Err(e) => {
+            log::error!("failed to find deleted uploads to clean up: {e}");
+            return;
+        }
+    };
+    for file in deleted {
+        let Some(backend) = storage::Backend::parse(&file.backend) else {
+            log::error!("deleted file {}/{} has unknown backend {:?}", file.owner_id, file.id, file.backend);
+            continue;
+        };
+        let result = async {
+            storage.delete_file(backend, &file.key).await?;
+            File::forget_deletion(db, file.owner_id, &file.id).await?;
+            Ok::<_, ApiError>(())
+        }
+        .await;
+        if let Err(e) = result {
+            log::error!("failed to clear the objects of deleted file {}/{}: {e}", file.owner_id, file.id);
+        }
+    }
 }
 
 /// Completed S3 uploads whose upload URL expired this long ago (or more) get their staging

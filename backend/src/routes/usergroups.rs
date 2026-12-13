@@ -229,6 +229,10 @@ fn edit_error(e: EditError) -> ApiError {
         EditError::LastAdmin => bad(
             "the admin group must keep at least one member; add someone else to it first".to_owned(),
         ),
+        EditError::AdminKeepsAll(removed) => bad(format!(
+            "the admin group keeps every permission, so {} can't be taken away from it",
+            removed.names().collect::<Vec<_>>().join(", ")
+        )),
         EditError::Database(e) => e.into(),
     }
 }

@@ -18,7 +18,7 @@ use crate::{
     error::ApiError,
     models::{
         File, Permissions,
-        file::{COMMUNITY_OWNER, FileStatus, NewFile, Quota},
+        file::{COMMUNITY_OWNER, FileStatus, NewFile, Quota, UploadRate},
         private_message::PrivateMessage,
         support::SupportMessage,
     },
@@ -158,13 +158,11 @@ async fn create_upload(
     // At most `burst` uploads in any window of `burst` rate-limit periods.
     let burst = if permissions.contains(Permissions::SITE_ACCESS) { UPLOAD_BURST } else { RESTRICTED_UPLOAD_BURST };
     let window = storage.rate_limit().as_secs_f64() * burst as f64;
-    if window > 0.0 {
-        let (count, oldest) = File::recent_uploads_by(&state.db, user.0.id, window).await?;
-        if count >= burst {
-            let elapsed = oldest.map_or(0.0, |t| (Utc::now() - t).num_milliseconds() as f64 / 1000.0);
-            return Err(ApiError::RateLimited((window - elapsed).ceil().max(1.0) as u64));
-        }
-    }
+    let rate = (window > 0.0).then_some(UploadRate { burst, window_secs: window });
+    let rate_limited = |oldest: Option<chrono::DateTime<Utc>>| {
+        let elapsed = oldest.map_or(0.0, |t| (Utc::now() - t).num_milliseconds() as f64 / 1000.0);
+        ApiError::RateLimited((window - elapsed).ceil().max(1.0) as u64)
+    };
 
     let owner_id = if body.community { COMMUNITY_OWNER } else { user.0.id };
     let id = new_file_id()?;
@@ -182,11 +180,19 @@ async fn create_upload(
     };
     // Community files are uploaded by admins and kept, so only user files have a quota.
     let file = if body.community {
+        // Admins only, and not to their own folder, so not under the folder's lock.
+        if let Some(rate) = rate {
+            let (count, oldest) = File::recent_uploads_by(&mut *state.db.acquire().await?, user.0.id, window).await?;
+            if count >= rate.burst {
+                return Err(rate_limited(oldest));
+            }
+        }
         File::create(&state.db, &new).await?
     } else {
         let quota = storage.user_quota();
-        match File::create_within_quota(&state.db, &new, quota as i64).await? {
+        match File::create_within_quota(&state.db, &new, quota as i64, rate).await? {
             Quota::Created(file) => file,
+            Quota::RateLimited { oldest } => return Err(rate_limited(oldest)),
             Quota::Exceeded { held } => {
                 return Err(bad(format!(
                     "you have {held} bytes in uploads that aren't attached to anything yet, and can hold at most {quota}; \
@@ -304,9 +310,32 @@ async fn complete_upload(
 }
 
 /// Checks the uploaded object matches what was declared and puts it in place (see
-/// `Storage::finish_upload`), then marks the file ready.
+/// `Storage::finish_upload`), then marks the file ready. Completing a file that is ready
+/// by now (a concurrent completion won) returns it and leaves its bytes alone.
 async fn complete(state: &AppState, file: File, backend: Backend) -> Result<HttpResponse, ApiError> {
     let storage = &state.storage;
+    // A local upload is moved into place under the file's row lock: an upload URL can be
+    // used more than once while it's valid, and one that finishes after the file is ready
+    // must not replace (or delete) bytes that may already be attached to a ticket. Moving
+    // is a rename, so the lock is brief. An S3 upload is copied, which can take a while, so
+    // it isn't locked; its staging key is only replaced through the presigned URL.
+    let mut tx = None;
+    if backend == Backend::Local {
+        let mut t = state.db.begin().await?;
+        match File::lock(&mut t, file.owner_id, &file.id).await? {
+            Some(current) if current.status == FileStatus::Pending => tx = Some(t),
+            Some(current) => {
+                drop(t);
+                storage.delete_staging(backend, &file.key).await?;
+                return Ok(HttpResponse::Ok().json(FileView::new(state, current)));
+            }
+            None => {
+                drop(t);
+                storage.delete_file(backend, &file.key).await?;
+                return Err(ApiError::NotFound("file"));
+            }
+        }
+    }
     let e_tag = match storage.finish_upload(backend, &file.key, file.size as u64).await? {
         Finish::Missing => return Err(bad("the file's bytes haven't been uploaded yet".into())),
         // A presigned URL can't limit the size, so a client could have sent anything.
@@ -318,10 +347,24 @@ async fn complete(state: &AppState, file: File, backend: Backend) -> Result<Http
         }
         Finish::Done(e_tag) => e_tag,
     };
-    match File::mark_ready(&state.db, file.owner_id, &file.id, e_tag.as_deref()).await? {
-        Some(file) => Ok(HttpResponse::Ok().json(FileView::new(state, file))),
-        // Deleted (or swept) while uploading.
-        None => {
+    let ready = match tx {
+        Some(mut tx) => {
+            let ready = File::mark_ready(&mut tx, file.owner_id, &file.id, e_tag.as_deref()).await?;
+            tx.commit().await?;
+            ready
+        }
+        None => File::mark_ready(&mut *state.db.acquire().await?, file.owner_id, &file.id, e_tag.as_deref()).await?,
+    };
+    if let Some(file) = ready {
+        return Ok(HttpResponse::Ok().json(FileView::new(state, file)));
+    }
+    // No longer pending: completed concurrently (keep its bytes), or deleted or swept while
+    // uploading (delete them).
+    match File::get(&state.db, file.owner_id, &file.id).await? {
+        Some(current) if current.status == FileStatus::Ready => {
+            Ok(HttpResponse::Ok().json(FileView::new(state, current)))
+        }
+        _ => {
             storage.delete_file(backend, &file.key).await?;
             Err(ApiError::NotFound("file"))
         }
@@ -452,14 +495,15 @@ async fn may_read_private_message_file(
 /// of them, each a ready, not yet attached file in their own folder. Returns their IDs
 /// without duplicates, for `File::attach`.
 pub async fn attachable(state: &AppState, user_id: i64, ids: &[String], max: usize) -> Result<Vec<String>, ApiError> {
-    let mut unique: Vec<String> = Vec::with_capacity(ids.len());
+    // Stops at the first ID past `max`, so a huge list costs O(len * max), not O(len²).
+    let mut unique: Vec<String> = Vec::with_capacity(ids.len().min(max));
     for id in ids {
         if !unique.contains(id) {
+            if unique.len() == max {
+                return Err(bad(format!("at most {max} files can be attached")));
+            }
             unique.push(id.clone());
         }
-    }
-    if unique.len() > max {
-        return Err(bad(format!("at most {max} files can be attached")));
     }
     let valid = unique.iter().all(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
     if !valid || !File::attachable(&state.db, user_id, &unique).await? {

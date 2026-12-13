@@ -102,11 +102,11 @@ pub enum Finish {
     Done(Option<String>),
 }
 
-/// Where the bytes of an S3 upload are sent before they're checked. A presigned PUT URL
-/// can't be revoked, and stays valid for [`UPLOAD_TTL`], so it never points
-/// at the key a file is served from: completing the upload copies the checked object to that
-/// key, and anything written to the staging key afterwards is never served (and is deleted;
-/// see [`Storage::delete_staging`]).
+/// Where the bytes of an upload are sent before they're checked. An upload URL can't be
+/// revoked, and stays valid for [`UPLOAD_TTL`], so it never points at the key a file is
+/// served from: completing the upload moves the checked object to that key, and anything
+/// written to the staging key afterwards is never served (and is deleted; see
+/// [`Storage::delete_staging`]).
 fn staging_key(key: &str) -> String {
     format!("staging/{key}")
 }
@@ -295,15 +295,16 @@ impl Storage {
         mac.verify_slice(&signature).is_ok()
     }
 
-    /// Streams `body` to `key`, failing (and writing nothing) unless it is exactly `size`
-    /// bytes. Only for providers that accept uploads through this backend (local).
+    /// Streams `body` to `key`'s staging key, failing (and writing nothing) unless it is
+    /// exactly `size` bytes. Only for providers that accept uploads through this backend
+    /// (local). [`Storage::finish_upload`] then moves it to `key`.
     pub async fn write<S, E>(&self, backend: Backend, key: &str, size: u64, mut body: S) -> Result<(), ApiError>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: fmt::Display,
     {
         let store = self.provider(backend)?.store();
-        let upload = store.put_multipart(&Path::from(key)).await.map_err(storage_error)?;
+        let upload = store.put_multipart(&Path::from(staging_key(key))).await.map_err(storage_error)?;
         let mut writer = WriteMultipart::new(upload);
         let mut written = 0u64;
         while let Some(chunk) = body.next().await {
@@ -341,23 +342,12 @@ impl Storage {
     }
 
     /// Checks that the bytes uploaded for `key` are exactly `size` bytes and puts them in
-    /// place: the local provider wrote them to `key` already, while an S3 upload is copied
-    /// there from its staging key (see [`staging_key`]), which is then deleted. An upload of
-    /// the wrong size is deleted.
+    /// place, from its staging key (see [`staging_key`]): renamed for the local provider,
+    /// copied (and the staging key then deleted) for S3. An upload of the wrong size is
+    /// deleted.
     pub async fn finish_upload(&self, backend: Backend, key: &str, size: u64) -> Result<Finish, ApiError> {
         let provider = self.provider(backend)?;
         let store = provider.store();
-        if let Provider::Local(_) = provider {
-            return Ok(match Self::head(store, key).await? {
-                None => Finish::Missing,
-                Some((found, _)) if found != size => {
-                    self.delete(backend, key).await?;
-                    Finish::WrongSize(found)
-                }
-                Some((_, e_tag)) => Finish::Done(e_tag),
-            });
-        }
-
         let staging = staging_key(key);
         match Self::head(store, &staging).await? {
             None => return Ok(Finish::Missing),
@@ -368,14 +358,19 @@ impl Storage {
             }
             Some(_) => {}
         }
-        match store.copy(&Path::from(staging.as_str()), &Path::from(key)).await {
+        let (from, to) = (Path::from(staging.as_str()), Path::from(key));
+        let moved = match provider {
+            Provider::Local(_) => store.rename(&from, &to).await,
+            Provider::S3 { .. } => store.copy(&from, &to).await,
+        };
+        match moved {
             Ok(()) => {}
             Err(object_store::Error::NotFound { .. }) => return Ok(Finish::Missing),
             Err(e) => return Err(storage_error(e)),
         }
         self.delete_staging(backend, key).await?;
         // Checked again on the copy: the staging object could have been replaced between
-        // the check above and the copy.
+        // the check above and the copy (or rename).
         match Self::head(store, key).await? {
             None => Ok(Finish::Missing),
             Some((found, _)) if found != size => {
@@ -386,14 +381,11 @@ impl Storage {
         }
     }
 
-    /// Deletes what an upload to `key` may have left at its staging key (S3 only; a no-op for
-    /// the local provider). Writes through the presigned URL remain possible until it
-    /// expires, so this is also run once it has (see `main::sweep_staging`).
+    /// Deletes what an upload to `key` may have left at its staging key. Writes through an
+    /// S3 presigned URL remain possible until it expires, so this is also run once it has
+    /// (see `main::sweep_staging`); the local upload route checks the file is still pending.
     pub async fn delete_staging(&self, backend: Backend, key: &str) -> Result<(), ApiError> {
-        match self.provider(backend)? {
-            Provider::Local(_) => Ok(()),
-            Provider::S3 { .. } => self.delete(backend, &staging_key(key)).await,
-        }
+        self.delete(backend, &staging_key(key)).await
     }
 
     /// Deletes a file's object and anything left at its staging key.
@@ -658,7 +650,13 @@ mod tests {
         assert!(matches!(storage.finish_upload(Backend::Local, key, 4).await.unwrap(), Finish::Missing));
 
         storage.write(Backend::Local, key, 4, body(&[b"ab", b"cd"])).await.unwrap();
+        assert!(storage.get(Backend::Local, key).await.unwrap().is_none(), "staged, not served yet");
+        assert!(matches!(storage.finish_upload(Backend::Local, key, 5).await.unwrap(), Finish::WrongSize(4)));
+        assert!(matches!(storage.finish_upload(Backend::Local, key, 4).await.unwrap(), Finish::Missing), "wrong size deleted");
+
+        storage.write(Backend::Local, key, 4, body(&[b"ab", b"cd"])).await.unwrap();
         assert!(matches!(storage.finish_upload(Backend::Local, key, 4).await.unwrap(), Finish::Done(_)));
+        assert!(matches!(storage.finish_upload(Backend::Local, key, 4).await.unwrap(), Finish::Missing), "moved, not copied");
         let bytes: Vec<Bytes> = storage
             .get(Backend::Local, key)
             .await
